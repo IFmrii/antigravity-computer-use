@@ -1,0 +1,14 @@
+{
+  "manifest": "plugin.json",
+  "name": "antigravity-computer-use",
+  "agentPluginsSpec": false,
+  "components": {
+    "agents": 0,
+    "hooks": 0,
+    "mcpServers": 1,
+    "rules": 0,
+    "sidecars": 0,
+    "skills": 1
+  },
+  "findings": []
+}

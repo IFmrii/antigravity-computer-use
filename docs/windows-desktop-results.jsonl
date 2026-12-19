@@ -1,0 +1,20 @@
+{"name":"initialize and list three tools","pass":true,"ms":4,"startupMs":1450,"protocol":"2025-06-18"}
+{"name":"app enumeration","pass":true,"ms":3658}
+{"name":"app denial before access","pass":true,"ms":226}
+{"name":"approved app selection and window enumeration","pass":true,"ms":3503}
+{"name":"persistent window and native accessibility tree","pass":true,"ms":501}
+{"name":"background UI Automation write and verification","pass":true,"ms":2152}
+{"name":"background pointer click and drag","pass":true,"ms":777,"leftDowns":2,"leftUps":2}
+{"name":"background double click and right click","pass":true,"ms":223,"rightDowns":1,"clicks":0}
+{"name":"mouse move","pass":true,"ms":46}
+{"name":"scroll dispatch","pass":false,"ms":33,"failure":"[{\"type\":\"text\",\"text\":\"code run failed (exception): ToolCallError: FOREGROUND_REQUIRED: This input needs the target in front; explain why, explicitly activate or raise it, then observe again"}
+{"name":"background keyboard modifier chord","pass":true,"ms":311}
+{"name":"native window screenshot as base64 MCP image","pass":false,"ms":513,"failure":"[{\"type\":\"text\",\"text\":\"code run failed (exception): ToolCallError: PERMISSION_DENIED: Windows refused access to the selected application"}
+{"name":"target activation and Unicode text","pass":false,"ms":42,"failure":"[{\"type\":\"text\",\"text\":\"code run failed (exception): ToolCallError: FOREGROUND_DENIED: Windows refused foreground access; ask the user to focus the target window"}
+{"name":"system keyboard modifier chord","pass":false,"ms":29,"failure":"[{\"type\":\"text\",\"text\":\"code run failed (exception): ToolCallError: FOREGROUND_REQUIRED: This input needs the target in front; explain why, explicitly activate or raise it, then observe again"}
+{"name":"pointer move, click, double click, drag and scroll","pass":false,"ms":132,"failure":"[{\"type\":\"text\",\"text\":\"code run failed (exception): ToolCallError: FOREGROUND_REQUIRED: This input needs the target in front; explain why, explicitly activate or raise it, then observe again"}
+{"name":"background key down before timeout","pass":true,"ms":101}
+{"name":"timeout and recovery","pass":true,"ms":3763}
+{"name":"cancellation and connection reset","pass":true,"ms":933}
+{"name":"no held input after connection closure","pass":true,"ms":134,"keys":["W:down","W:up"],"buttons":"None"}
+{"calls":20,"screenshotBytes":null,"passed":14,"total":19}

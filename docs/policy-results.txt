@@ -1,0 +1,16 @@
+✔ only the initial app prompt can select a grant duration (1.7789ms)
+(node:42276) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+✔ additional consents never refresh the 15 minute timer (1.1571ms)
+✔ projects only explicit screenshot and pointer coordinates (37.1525ms)
+✔ caps text and rejects unknown attachment types (0.6725ms)
+✔ permits native observation and retained window handles (5.799ms)
+✔ rejects program mechanisms outside the approved CUA subset (5.3254ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 84.0253

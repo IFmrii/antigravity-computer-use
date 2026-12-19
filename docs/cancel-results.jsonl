@@ -1,0 +1,4 @@
+{"mode":"adapter","protocol":"2025-06-18","metadata":{"name":"antigravity-computer-use","version":"1.0.0"},"tools":["cua_get_api_reference","cua_reset","cua_run_code"],"initializeAndListMs":2366}
+{"referenceBytes":17942}
+{"cancelledWhileWaitingForApproval":true}
+{"exitCode":0,"stderr":"{\"time\":\"2026-12-18T14:15:09.387Z\",\"event\":\"worker-started\",\"pid\":11284}\n{\"time\":\"2026-12-18T14:15:09.391Z\",\"event\":\"initialize\",\"client\":\"antigravity-cua-verification\",\"protocol\":\"2025-06-18\",\"clientElicitation\":false}\n{\"time\":\"2026-12-18T14:15:11.507Z\",\"event\":\"tools-list\",\"tools\":[\"cua_get_api_reference\",\"cua_run_code\",\"cua_reset\"]}\n(node:40880) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n{\"time\":\"2026-12-18T14:15:12.666Z\",\"event\":\"connection-end\",\"reason\":\"client EOF\"}\n"}

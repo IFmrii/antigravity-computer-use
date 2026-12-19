@@ -1,0 +1,2 @@
+{"kind":"official","coldMs":1784,"referenceMs":[4.72,1.42,0.99,0.96,1.08,1.24],"medianRepeatMs":1.08,"calls":6,"referenceBytes":16632,"schemaBytes":5731,"measuredProcesses":1,"workingSetMiB":121}
+{"kind":"adapter","coldMs":2077,"referenceMs":[4.85,0.72,0.45,0.47,0.45,0.39],"medianRepeatMs":0.45,"calls":6,"referenceBytes":17942,"schemaBytes":2055,"measuredProcesses":2,"workingSetMiB":162}

@@ -1,0 +1,6 @@
+{"phase":"ACP initialize","protocol":1,"agent":{"name":"Antigravity ACP Server","version":"1.5.9"}}
+{"phase":"ACP session/new","created":true}
+{"phase":"Generated tool schemas","mode":"official","recognized":["cua_get_api_reference","cua_reset","cua_run_code"]}
+{"phase":"ACP initialize","protocol":1,"agent":{"name":"Antigravity ACP Server","version":"1.5.9"}}
+{"phase":"ACP session/new","created":true}
+{"phase":"Generated tool schemas","mode":"adapter","recognized":["cua_get_api_reference","cua_reset","cua_run_code"]}

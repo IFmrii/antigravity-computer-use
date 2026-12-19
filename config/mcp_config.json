@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "command": "node",
+      "args": ["${PLUGIN_ROOT}/src/launch.mjs"],
+      "env": { "AG_CUA_STATE": "${PLUGIN_DATA}/desktop" },
+      "timeoutSeconds": 260,
+      "tools": {
+        "cua_get_api_reference": { "eager": true },
+        "cua_run_code": { "eager": true },
+        "cua_reset": { "eager": true }
+      },
+      "enabledTools": ["cua_get_api_reference", "cua_run_code", "cua_reset"]
+    }
+  }
+}

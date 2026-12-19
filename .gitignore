@@ -1,0 +1,16 @@
+# Runtime, caches, and build outputs
+.cache/
+.state/
+.cua-backups/
+runtime/
+dist/
+native/win-x64/
+native/upstream/windows/.build/
+**/bin/
+**/obj/
+
+# Temporary and OS files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

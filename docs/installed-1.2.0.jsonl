@@ -1,0 +1,1 @@
+{"check":"Installed global configuration, Skill and desktop schema files","pass":true,"tools":[{"name":"cua_get_api_reference","writtenUtc":"2026-12-19T08:33:06.5743464Z"},{"name":"cua_reset","writtenUtc":"2026-12-19T08:33:06.5770725Z"},{"name":"cua_run_code","writtenUtc":"2026-12-19T08:33:06.5753811Z"}]}

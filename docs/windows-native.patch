@@ -1,0 +1,160 @@
+diff --git a/native/upstream/windows/entry/ApplicationAuthorization.cs b/native/upstream/windows/entry/ApplicationAuthorization.cs
+index 3b475e4..1d9958b 100644
+--- a/native/upstream/windows/entry/ApplicationAuthorization.cs
++++ b/native/upstream/windows/entry/ApplicationAuthorization.cs
+@@ -7,6 +7,24 @@ namespace DeepSeek.Cua.Windows;
+ 
+ internal sealed record ApplicationAuthorization(string Id, string Name, string IconPath, Dictionary<string, string[]> Attributes)
+ {
++    private static readonly HashSet<string> RestrictedExecutables = new(StringComparer.OrdinalIgnoreCase)
++    {
++        "powershell.exe", "powershell_ise.exe", "pwsh.exe", "cmd.exe", "conhost.exe", "WindowsTerminal.exe",
++        "wt.exe", "wscript.exe", "cscript.exe", "mshta.exe", "regedit.exe", "taskmgr.exe", "CredentialUIBroker.exe",
++        "1Password.exe", "KeePass.exe", "KeePassXC.exe", "Bitwarden.exe", "LastPass.exe",
++        "cua-approval.exe", "Antigravity.exe", "cua-preview.exe",
++    };
++
++    internal void RequireDesktopTarget()
++    {
++        var paths = Attributes.TryGetValue("windows.executablePath", out var executables) ? executables : [];
++        var ids = Attributes.TryGetValue("windows.aumid", out var appIds) ? appIds : [];
++        if (paths.Any(path => RestrictedExecutables.Contains(Path.GetFileName(path))) ||
++            ids.Any(id => id.StartsWith("Microsoft.WindowsTerminal", StringComparison.OrdinalIgnoreCase) ||
++                          id.StartsWith("Microsoft.Windows.PowerShell", StringComparison.OrdinalIgnoreCase)))
++            throw new DeepSeek.Cua.Protocol.NativeFailure("APP_ACCESS_DENIED", "The selected application is excluded by local Computer Use policy");
++    }
++
+     internal static ApplicationAuthorization Create(string appId, string name, string iconPath,
+         IEnumerable<string?>? aumids = null, IEnumerable<string?>? executablePaths = null)
+     {
+diff --git a/native/upstream/windows/entry/DesktopExecutor.cs b/native/upstream/windows/entry/DesktopExecutor.cs
+index 880c8b6..2bb6caf 100644
+--- a/native/upstream/windows/entry/DesktopExecutor.cs
++++ b/native/upstream/windows/entry/DesktopExecutor.cs
+@@ -271,6 +271,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
+             {
+                 var selected = await DesktopWindows.Select(String(parameters, "selector"), context);
+                 var authorization = DesktopWindows.ReadAuthorization(selected, context);
++                authorization.RequireDesktopTarget();
+                 state.Apps[selected.Handle] = selected;
+                 var result = new Dictionary<string, object> { ["appHandle"] = selected.Handle, ["name"] = selected.Name,
+                     ["running"] = selected.IsRunning, ["authorization"] = authorization };
+diff --git a/native/upstream/windows/entry/NativeExceptionLog.cs b/native/upstream/windows/entry/NativeExceptionLog.cs
+index c7c2326..29af79e 100644
+--- a/native/upstream/windows/entry/NativeExceptionLog.cs
++++ b/native/upstream/windows/entry/NativeExceptionLog.cs
+@@ -8,11 +8,13 @@ internal sealed class NativeExceptionLog : IDisposable
+ {
+     private readonly string path = Path.Combine(AppContext.BaseDirectory, "dsh-cua-windows.log");
+     private readonly object gate = new();
++    private readonly bool enabled = Environment.GetEnvironmentVariable("AG_CUA_NATIVE_DEBUG") == "1";
+     private bool writing;
+     private bool disposed;
+ 
+     internal NativeExceptionLog()
+     {
++        if (!enabled) return;
+         AppDomain.CurrentDomain.FirstChanceException += FirstChance;
+         AppDomain.CurrentDomain.UnhandledException += Unhandled;
+         Write("Startup", $"Shared server PID {Environment.ProcessId}");
+@@ -47,6 +49,7 @@ internal sealed class NativeExceptionLog : IDisposable
+ 
+     public void Dispose()
+     {
++        if (!enabled) return;
+         lock (gate)
+         {
+             if (disposed) return;
+diff --git a/native/upstream/windows/entry/SharedJob.cs b/native/upstream/windows/entry/SharedJob.cs
+index b3275bf..aa7dae4 100644
+--- a/native/upstream/windows/entry/SharedJob.cs
++++ b/native/upstream/windows/entry/SharedJob.cs
+@@ -39,13 +39,13 @@ internal sealed class SharedJob : IDisposable
+         }
+     }
+ 
+-    // By default a Job takes its creator's integrity label and access list, which shut the shared
+-    // service and unelevated Hosts out of a Job that an elevated Host created. Access follows the user instead.
++    // Use the current token's integrity label and a protected DACL for the current user.
++    // Supplying a SACL at creation can require a privilege unavailable to a desktop user.
+     private static JobHandle Create(string name)
+     {
+         using var identity = WindowsIdentity.GetCurrent();
+         var user = identity.User?.Value ?? throw new NativeFailure("NATIVE_STARTUP", "The Windows user identity is unavailable");
+-        if (!ConvertStringSecurityDescriptorToSecurityDescriptor($"O:{user}D:P(A;;GA;;;{user})S:(ML;;NW;;;ME)", 1, out var descriptor, 0))
++        if (!ConvertStringSecurityDescriptorToSecurityDescriptor($"O:{user}D:P(A;;GA;;;{user})", 1, out var descriptor, 0))
+             throw Failure("The Windows helper lifetime Job access could not be described", Marshal.GetLastWin32Error());
+         try
+         {
+@@ -74,13 +74,20 @@ internal sealed class SharedJob : IDisposable
+ 
+     // The receiving process keeps its copy until it exits, however it ends. The copy is not inheritable,
+     // so child processes that outlive the receiver cannot keep the Job open.
+-    internal void HandTo(int processId)
++    internal void TryHandTo(int processId)
+     {
+         using var process = new SafeProcessHandle(Win32.OpenProcess(ProcessDupHandle, false, checked((uint)processId)), true);
+         if (process.IsInvalid)
+-            throw Failure("The Host process could not be opened to hold the Windows helper lifetime Job", Marshal.GetLastWin32Error());
++        {
++            var error = Marshal.GetLastWin32Error();
++            if (error == 5) return; // The connector's stdin lease still bounds the service lifetime.
++            throw Failure("The Host process could not be opened to hold the Windows helper lifetime Job", error);
++        }
+         if (!DuplicateHandle(Win32.GetCurrentProcess(), handle, process, out _, JobObjectQuery, false, 0))
+-            throw Failure("The Windows helper lifetime Job could not be handed to the Host process", Marshal.GetLastWin32Error());
++        {
++            var error = Marshal.GetLastWin32Error();
++            if (error != 5) throw Failure("The Windows helper lifetime Job could not be handed to the Host process", error);
++        }
+     }
+ 
+     private void EnsureProcess(nint process)
+diff --git a/native/upstream/windows/entry/SharedRuntime.cs b/native/upstream/windows/entry/SharedRuntime.cs
+index 8816eec..bda1942 100644
+--- a/native/upstream/windows/entry/SharedRuntime.cs
++++ b/native/upstream/windows/entry/SharedRuntime.cs
+@@ -26,10 +26,10 @@ internal static class SharedRuntime
+ 
+     internal static async Task Connect(string launcherId, string runtime, int timeoutMs, int graceMs, int hostProcessId)
+     {
+-        // The service ends when the last Job handle closes. A Windows Host holds a copy until it exits;
+-        // a WSL Host cannot hold Windows handles, so this connector's handle is then the only one for that Host.
++        // The service ends when the last Job handle closes. The connector retains its handle
++        // through stdin closure if Windows denies duplicating it into the Host.
+         using var job = SharedJob.OpenOrCreate(JobName(runtime));
+-        if (hostProcessId != 0) job.HandTo(hostProcessId);
++        if (hostProcessId != 0) job.TryHandTo(hostProcessId);
+         using var deadline = new CancellationTokenSource(timeoutMs);
+         using var pipe = new NamedPipeClientStream(".", PipeName(runtime), PipeDirection.InOut, PipeOptions.Asynchronous);
+         try { pipe.Connect(0); }
+diff --git a/native/upstream/windows/desktop-tests/Program.cs b/native/upstream/windows/desktop-tests/Program.cs
+index 5016cb1..aef33fc 100644
+--- a/native/upstream/windows/desktop-tests/Program.cs
++++ b/native/upstream/windows/desktop-tests/Program.cs
+@@ -10,7 +10,7 @@ using MS.WindowsAPICodePack.Internal;
+ 
+ internal sealed class FixtureForm : Form
+ {
+-    protected override bool ShowWithoutActivation => true;
++    protected override bool ShowWithoutActivation => Environment.GetEnvironmentVariable("CUA_FIXTURE_INTERACTIVE") != "1";
+     internal readonly TextBox Editor = new() { Name = "editor", AccessibleName = "CUA test text", Multiline = true, Bounds = new(20, 20, 440, 100) };
+     private readonly Button button = new() { Name = "submit", Text = "Record click", Bounds = new(20, 140, 180, 40) };
+     private int clicks;
+@@ -169,6 +169,16 @@ internal static class Program
+                             case "sibling": sibling.Show(); sibling.Activate(); sibling.Editor.Focus(); Write(sibling.Inspect()); break;
+                             case "change-text": form.Editor.Text = "CUA notification sample"; Write(form.Inspect()); break;
+                             case "inspect": Write(form.Inspect()); break;
++                            case "render":
++                                // This test form renders only its own controls, independently of desktop capture.
++                                using (var image = new Bitmap(form.Width, form.Height))
++                                {
++                                    form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
++                                    using var bytes = new System.IO.MemoryStream();
++                                    image.Save(bytes, System.Drawing.Imaging.ImageFormat.Png);
++                                    Write(new { data = Convert.ToBase64String(bytes.ToArray()) });
++                                }
++                                break;
+                             case "identity": form.SetIdentity(); Write(form.Inspect()); break;
+                             case "inspect-sibling": Write(sibling.Inspect()); break;
+                             case "focus": form.Activate(); form.Editor.Focus(); Write(form.Inspect()); break;

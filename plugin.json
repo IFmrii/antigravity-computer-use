@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "antigravity-computer-use",
+  "displayName": "Desktop Computer Use",
+  "logo": "assets/logo.svg",
+  "version": "1.2.0",
+  "description": "Native Windows desktop accessibility and input tools with local authorization.",
+  "license": "MIT"
+}

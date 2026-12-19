@@ -1,0 +1,13 @@
+PASS program bounds and render at 420x579 scale 1
+PASS details bounds and render at 560x688 scale 1
+PASS locked bounds and render at 420x406 scale 1
+PASS application bounds and render at 420x511 scale 1.5
+PASS unchecked bounds and render at 370x511 scale 1.5
+PASS light bounds and render at 420x511 scale 1.5
+PASS denied bounds and render at 420x84 scale 1.5
+PASS input bounds and render at 420x356 scale 1
+PASS input-small bounds and render at 370x400 scale 1.5
+PASS long bounds and render at 370x420 scale 1
+PASS app-long bounds and render at 400x450 scale 1
+PASS active bounds and render at 420x197 scale 1.5
+PASS exact source, legacy, countdown, default denial, stop and bidi checks

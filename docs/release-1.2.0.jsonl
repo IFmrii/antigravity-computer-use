@@ -1,0 +1,25 @@
+{"check":"Bundled Node and native file hashes","pass":true}
+{"check":"Antigravity plugin validate --strict without findings","pass":true}
+{"action":"Install","registered":true,"unrelatedEntryPreserved":true}
+{"action":"Install","registered":true,"unrelatedEntryPreserved":true}
+{"previousSkillMigrated":true,"previousSkillBackedUp":true,"personalEditsProtected":true}
+{"action":"Install","registered":true,"unrelatedEntryPreserved":true}
+{"action":"Uninstall","registered":false,"unrelatedEntryPreserved":true}
+{"action":"Install","registered":true,"unrelatedEntryPreserved":true}
+{"action":"Uninstall","registered":false,"unrelatedEntryPreserved":true}
+{"action":"Uninstall","registered":false,"unrelatedEntryPreserved":true}
+{"conflictingEntryRefused":true,"originalBackupVerified":true}
+{"mode":"adapter","protocol":"2025-06-18","metadata":{"name":"antigravity-computer-use","version":"1.2.0"},"tools":["cua_get_api_reference","cua_reset","cua_run_code"],"initializeAndListMs":2283}
+{"referenceBytes":17942}
+{"cancelledWhileWaitingForApproval":true}
+{"renewedOnSameTransport":true}
+{"exitCode":0,"stderr":"{\"time\":\"2026-12-19T08:42:37.203Z\",\"event\":\"worker-started\",\"pid\":21652}\n{\"time\":\"2026-12-19T08:42:37.209Z\",\"event\":\"initialize\",\"client\":\"antigravity-cua-verification\",\"protocol\":\"2025-06-18\",\"clientElicitation\":false}\n{\"time\":\"2026-12-19T08:42:39.329Z\",\"event\":\"tools-list\",\"tools\":[\"cua_get_api_reference\",\"cua_run_code\",\"cua_reset\"]}\n(node:8752) ExperimentalWarning: stripTypeScriptTypes is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n{\"time\":\"2026-12-19T08:42:40.491Z\",\"event\":\"connection-end\",\"reason\":\"user reset\"}\n{\"time\":\"2026-12-19T08:42:40.607Z\",\"event\":\"worker-started\",\"pid\":33996}\n{\"time\":\"2026-12-19T08:42:40.607Z\",\"event\":\"initialize\",\"client\":\"antigravity-cua-verification\",\"protocol\":\"2025-06-18\",\"clientElicitation\":false}\n{\"time\":\"2026-12-19T08:42:42.225Z\",\"event\":\"worker-renewed\"}\n{\"time\":\"2026-12-19T08:42:42.230Z\",\"event\":\"tools-list\",\"tools\":[\"cua_get_api_reference\",\"cua_run_code\",\"cua_reset\"]}\n{\"time\":\"2026-12-19T08:42:42.231Z\",\"event\":\"connection-end\",\"reason\":\"client EOF\"}\n"}
+{"mode":"upstream","protocol":"2025-06-18","metadata":{"name":"dsh_cua","version":"0.3.0-rc.3"},"tools":["cua_get_api_reference","cua_reset","cua_run_code"],"initializeAndListMs":1510}
+{"referenceBytes":17791}
+{"content":[{"type":"text","text":"{\n  platform: 'windows',\n  permissions: { accessibility: true, screenRecording: true },\n  appLevelAccessibility: false,\n  systemInput: true,\n  keyboard: [ 'window' ],\n  sessionLocked: false,\n  methods: [\n    'getCapabilities', 'listApps',\n    'findApps',        'getApp',\n    'launchApp',       'activate',\n    'show',            'listWindows',\n    'getState',        'listActions',\n    'getActionSchema', 'performAction',\n    'invoke',          'mouseMove',\n    'toggleMouse',     'click',\n    'setValue',        'selectText',\n    'typeText',        'paste',\n    'pressKey',        'sendKeyEvent',\n    'scroll',          'drag',\n    'screenshot'\n  ],\n  coordinateSpace: 'screenshot-pixels',\n  browser: false\n}\n"},{"type":"text","text":"File sandbox enforcement is partial on this host."}]}
+{"exitCode":0,"stderr":""}
+{"check":"Bundled provider real getCapabilities","pass":true}
+{"stopped":true,"blockedReconnect":true,"resumed":true,"sessionDataRemoved":true}
+{"phase":"ACP initialize","protocol":1,"agent":{"name":"Antigravity ACP Server","version":"1.5.9"}}
+{"phase":"ACP session/new","created":false,"error":{"code":-32000,"message":"Authentication required"}}
+{"phase":"Generated tool schemas","mode":"adapter","recognized":["cua_get_api_reference","cua_reset","cua_run_code"]}
