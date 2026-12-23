@@ -54,7 +54,7 @@
   <b>已授权悬浮状态卡（带倒计时、空闲自动收起、点击撤销或聚焦连按三次 Esc 立即撤销）</b>
 </p>
 
-更多界面状态预览：[系统键鼠审批](docs/approval/input.png) · [风险提示](docs/approval/risk.png) · [仅本次授权](docs/approval/once.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
+更多界面状态预览：[系统键鼠审批](docs/approval/input.png) · [风险提示](docs/approval/risk.png) · [仅本次授权](docs/approval/once.png) · [允许反馈](docs/approval/allowed.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
 
 ---
 
