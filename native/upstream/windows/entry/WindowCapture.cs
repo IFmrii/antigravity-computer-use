@@ -54,6 +54,25 @@ internal sealed class WindowCapture
     // The caller owns the CPU bitmap. The frame wait has its own timeout; request cancellation also covers initialization and encoding.
     private static async Task<SoftwareBitmap> CaptureBitmap(nint hwnd, RequestContext context)
     {
+        try
+        {
+            return await CaptureBitmapCore(hwnd, context);
+        }
+        catch (UnauthorizedAccessException) when (ProcessIntegrity.IsCurrentBelowMedium())
+        {
+            throw new NativeFailure("PERMISSION_DENIED",
+                "Windows denied screenshot capture. A Low Integrity CUA helper cannot capture Medium or High Integrity windows in this configuration. " +
+                ProcessIntegrity.LowIntegrityGuidance);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException || error.HResult == unchecked((int)0x80070005))
+        {
+            throw new NativeFailure("PERMISSION_DENIED",
+                $"Windows Graphics Capture denied access to the selected window (HRESULT=0x{error.HResult:X8}); the target window may be elevated or capture-protected");
+        }
+    }
+
+    private static async Task<SoftwareBitmap> CaptureBitmapCore(nint hwnd, RequestContext context)
+    {
         context.Check();
         if (!IsSupported)
             throw new NativeFailure("UNSUPPORTED", "Windows Graphics Capture is not supported on this system");

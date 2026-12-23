@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent $PSScriptRoot
 $Key = 'antigravity-computer-use'
-$State = Join-Path $Project '.state'
+$State = if ($env:AG_CUA_STATE) { $env:AG_CUA_STATE } else { Join-Path $Project '.state' }
 $Utf8 = [Text.UTF8Encoding]::new($false)
 
 function Find-Node {

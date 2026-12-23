@@ -13,6 +13,7 @@ internal static class Registration
     static readonly Encoding Utf8 = new UTF8Encoding(false,true);
     static readonly string Root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\.."));
     const string Name = "antigravity-computer-use";
+    const int LowIntegrityExitCode = 12;
     static string Local(string path) { return Path.Combine(Root,path); }
     static byte[] Read(string path) { return File.Exists(path) ? File.ReadAllBytes(path) : null; }
     static bool Same(byte[] a, byte[] b) { return a == null ? b == null : b != null && a.SequenceEqual(b); }
@@ -89,9 +90,11 @@ internal static class Registration
         {
             Require(Environment.Is64BitOperatingSystem && Environment.Is64BitProcess,"Requires Windows x64.");
             Require(Convert.ToInt32(Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full","Release",0))>=528040,"Requires .NET Framework 4.8.");
-            foreach(var path in new[]{@"runtime\node.exe",@"src\server.mjs",@"runtime\node_modules\@deepseek-ai\dsh\lib\bin.js",
-                @"native\win-x64\dsh-cua-windows.exe",@"native\win-x64\cua-approval.exe",@"native\win-x64\cua-preview.exe"})
+            foreach(var path in PackageIntegrity.Paths())
                 Require(File.Exists(Local(path)),"Missing component: "+path);
+            foreach(var path in new[]{@"src\server.mjs",@"runtime\node_modules\@deepseek-ai\dsh\lib\bin.js"})
+                Require(File.Exists(Local(path)),"Missing component: "+path);
+            PackageIntegrity.Repair(Root);
         }
         else if(!Directory.Exists(settings)) return;
         Folder(settings);
@@ -176,7 +179,21 @@ internal static class Registration
     }
     static int Main(string[] args)
     {
-        try { Register(args); return 0; }
+        try
+        {
+            if (args.Length > 0 && args[0] == "install" &&
+                PackageIntegrity.CurrentLevel() < PackageIntegrity.Medium)
+            {
+                Console.Error.WriteLine(
+                    "CUA registration cannot continue: cua-register.exe is running at Low Integrity or below. " +
+                    "The executable may have inherited a Low Mandatory Label from its parent folder. " +
+                    "Use a verified package in a normal user folder or repair its executable labels from a trusted Medium Integrity process. " +
+                    "No elevation is required.");
+                return LowIntegrityExitCode;
+            }
+            Register(args);
+            return 0;
+        }
         catch(Exception e) { Console.Error.WriteLine(e.Message); return 1; }
     }
 }

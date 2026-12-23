@@ -37,7 +37,7 @@ try {
   if (action === 'plan') process.stdout.write(plan(mode));
   else {
     check(['stop','resume'].includes(action), 'Use Install.cmd or Uninstall.cmd.');
-    const state = join(root,'.state');
+    const state = resolve(process.env.AG_CUA_STATE ?? join(root,'.state'));
     mkdirSync(state,{recursive:true});
     const marker = join(state,'STOP');
     if (action === 'stop') writeFileSync(marker,'Emergency stop\n');

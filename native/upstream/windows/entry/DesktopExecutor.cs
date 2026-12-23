@@ -172,6 +172,10 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             return SampleActionResult(before, dispatched);
         }
         var parameters = request.Params;
+        var isRelease = request.Method is "sendKeyEvent" or "toggleMouse"
+            && OptionalString(parameters, "direction") == "up";
+        if (!isRelease && request.Method is "pressKey" or "sendKeyEvent" or "mouseMove" or "toggleMouse" or "click" or "drag")
+            DesktopSession.RequireInteractive();
         switch (request.Method)
         {
             case "permissionStatus": return Acting(() => DesktopSession.Status(WindowCapture.IsSupported));

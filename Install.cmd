@@ -5,13 +5,15 @@ if not exist "%~dp0runtime\node.exe" (
     if errorlevel 1 goto failed
 )
 "%~dp0native\win-x64\cua-register.exe" install %*
-if errorlevel 1 goto failed
+set "CUA_REGISTER_EXIT=%ERRORLEVEL%"
+if "%CUA_REGISTER_EXIT%"=="12" goto lowintegrity
+if not "%CUA_REGISTER_EXIT%"=="0" goto failed
 echo Open Antigravity - Customizations - Installed - MCP Servers and check antigravity-computer-use.
 if "%~1"=="" if not defined AG_CUA_QUIET pause
 exit /b 0
 
 :restore
-set "ARCHIVE=%~dp0dist\antigravity-computer-use-1.2.0-win-x64.zip"
+set "ARCHIVE=%~dp0dist\antigravity-computer-use-1.3.0-win-x64.zip"
 if not exist "%ARCHIVE%.sha256" goto incomplete
 if not exist "%ARCHIVE%" goto incomplete
 if exist "%~dp0runtime" goto incomplete
@@ -33,6 +35,17 @@ exit /b 0
 :incomplete
 echo Missing or incomplete runtime. Extract the full Windows ZIP and run Install.cmd from there.
 exit /b 1
+
+:lowintegrity
+echo.
+echo The CUA installer is running at Low Integrity.
+echo Check the Mandatory Label inherited by the package.
+echo Extract a verified release into a normal user folder,
+echo or repair the five executable labels from a trusted
+echo Medium Integrity PowerShell session and retry.
+echo Administrator privileges are not required.
+if "%~1"=="" if not defined AG_CUA_QUIET pause
+exit /b 12
 
 :failed
 echo Installation failed. See the message above.

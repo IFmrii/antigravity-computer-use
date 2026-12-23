@@ -1,8 +1,8 @@
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $dist = Join-Path $Project 'dist'
 $null = New-Item -ItemType Directory -Force -Path $dist
-$src = Join-Path $dist 'antigravity-computer-use-1.2.0-source.zip'
-$parts = @('.gitignore','.gitattributes','README.md','CHANGELOG.md','LICENSE','THIRD_PARTY_NOTICES.md','plugin.json','mcp_config.json','Install.cmd','Uninstall.cmd','Stop.cmd','Resume.cmd','assets','config','docs','native','scripts','skills','src','tests','vendor')
+$src = Join-Path $dist 'antigravity-computer-use-1.3.0-source.zip'
+$parts = @('.gitignore','README.md','LICENSE','THIRD_PARTY_NOTICES.md','plugin.json','mcp_config.json','Install.cmd','Uninstall.cmd','Stop.cmd','Resume.cmd','assets','config','docs','native','scripts','skills','src','tests','vendor')
 & tar.exe -a -cf $src --exclude '.build' --exclude '.cache' --exclude '.state' --exclude 'native/win-x64' -C $Project @parts
 if ($LASTEXITCODE -ne 0) { throw 'Source archive failed.' }
 $names = & tar.exe -tf $src

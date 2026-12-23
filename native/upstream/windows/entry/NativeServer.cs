@@ -43,6 +43,11 @@ internal static class NativeServer
                     await listener.WaitForConnectionAsync(lifetime.Token);
                 }
                 catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { break; }
+                catch (UnauthorizedAccessException error)
+                {
+                    Report("NATIVE_LISTENER", error);
+                    throw new NativeFailure("NATIVE_STARTUP", "Windows denied creation or access to the CUA named pipe");
+                }
                 catch (Exception error)
                 {
                     Report("NATIVE_LISTENER", error);

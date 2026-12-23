@@ -19,7 +19,11 @@ export async function connect(executable, args, options = {}) {
       const frame = JSON.parse(line);
       if (Object.hasOwn(frame, 'id') && frame.method) {
         const result = await options.answer?.(frame);
-        write({ id: frame.id, result: result ?? { action: 'decline' } });
+        if (result && Object.hasOwn(result, '__rpcError')) {
+          write({ id: frame.id, error: result.__rpcError });
+        } else {
+          write({ id: frame.id, result: result ?? { action: 'decline' } });
+        }
       } else if (Object.hasOwn(frame, 'id')) {
         const request = pending.get(frame.id);
         if (!request) return;
@@ -29,7 +33,7 @@ export async function connect(executable, args, options = {}) {
         else request.resolve(frame.result);
       }
     } catch (error) {
-      for (const { reject } of pending.values()) reject(error);
+      fail(error);
     }
   });
   const fail = error => {

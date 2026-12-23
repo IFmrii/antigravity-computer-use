@@ -55,7 +55,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Windows native helper build failed.' }
 & (Join-Path $PSScriptRoot 'Build-Approval.ps1') -OutputDirectory $nativeOut
 & (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$nativeOut\cua-preview.exe" (Join-Path $Project 'native\Preview.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Local preview build failed.' }
-& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:exe /platform:x64 /codepage:65001 "/out:$nativeOut\cua-register.exe" (Join-Path $Project 'native\Registration.cs')
+& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:exe /platform:x64 /codepage:65001 "/out:$nativeOut\cua-register.exe" (Join-Path $Project 'native\Registration.cs') (Join-Path $Project 'scripts\PackageIntegrity.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native installer build failed.' }
 $manifest = Get-Content -LiteralPath (Join-Path $runtime 'node_modules\@deepseek-ai\dsh\package.json') -Raw | ConvertFrom-Json
 if ($manifest.version -ne '0.3.0-rc.3') { throw 'Mismatched DSH build.' }
@@ -72,7 +72,7 @@ foreach ($folder in @('tests','scripts')) {
 foreach ($file in @('client.mjs','smoke.mjs','policy.test.mjs','status.mjs')) {
     Copy-Item -LiteralPath (Join-Path $Project "tests\$file") -Destination (Join-Path $release 'tests')
 }
-foreach ($file in @('Common.ps1','Check-Environment.ps1','Diagnose.ps1','Test-Mcp.ps1','Install.ps1','Uninstall.ps1','Stop.ps1','Resume.ps1','register.mjs')) {
+foreach ($file in @('Common.ps1','PackageIntegrity.cs','Check-Environment.ps1','Diagnose.ps1','Test-Mcp.ps1','Install.ps1','Uninstall.ps1','Stop.ps1','Resume.ps1','register.mjs')) {
     Copy-Item -LiteralPath (Join-Path $Project "scripts\$file") -Destination (Join-Path $release 'scripts')
 }
 foreach ($file in @('README.md','LICENSE','THIRD_PARTY_NOTICES.md','plugin.json','Install.cmd','Uninstall.cmd','Stop.cmd','Resume.cmd')) {
@@ -100,7 +100,7 @@ Copy-Item -LiteralPath $locked -Destination (Join-Path $release 'runtime\package
 
 $dist = Join-Path $Project 'dist'
 $null = New-Item -ItemType Directory -Force $dist
-$target = Join-Path $dist 'antigravity-computer-use-1.2.0-win-x64.zip'
+$target = Join-Path $dist 'antigravity-computer-use-1.3.0-win-x64.zip'
 $tempZip = Join-Path $stage 'release.zip'
 & tar.exe -a -cf $tempZip -C $stage $Key
 if ($LASTEXITCODE -ne 0) { throw 'Failed to archive release.' }

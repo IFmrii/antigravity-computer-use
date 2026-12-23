@@ -38,7 +38,9 @@ export function openPreview(helper, bin, onStop) {
   const child = spawn(exe, [], {windowsHide:false, stdio:['pipe','ignore','ignore']});
   const write = line => { if (child.stdin.writable) child.stdin.write(line + '\n'); };
   child.stdin.on('error',()=>{});
-  child.on('error',()=>{});
+  child.on('error',error=>{
+    process.stderr.write(JSON.stringify({ time: new Date().toISOString(), event: 'preview-unavailable', code: error.code ?? 'SPAWN_FAILED' }) + '\n');
+  });
   child.once('exit',code=>{ if (code === 11) onStop(); });
   let serial = Promise.resolve();
   let current;

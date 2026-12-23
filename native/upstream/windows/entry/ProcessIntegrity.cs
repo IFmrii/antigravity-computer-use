@@ -5,10 +5,21 @@ namespace DeepSeek.Cua.Windows;
 // Native permission query failures return null, which is treated as insufficient permission.
 internal static class ProcessIntegrity
 {
+    internal const uint MediumIntegrityLevel = 0x2000;
+
+    internal const string LowIntegrityGuidance =
+        "The CUA helper is running at Low Integrity or below. " +
+        "The executable may have inherited a Low Mandatory Label from its installation directory. " +
+        "Check the installation directory, reinstall from a trusted package, or restore Medium Integrity labels on the bundled executables. " +
+        "Restart Antigravity after repair.";
+
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const uint TokenQuery = 0x0008;
     private const int TokenIntegrityLevel = 25;
     private const int ErrorInsufficientBuffer = 122;
+
+    internal static bool IsCurrentBelowMedium() =>
+        Read(Win32.GetCurrentProcess()) is uint level && level < MediumIntegrityLevel;
 
     internal static uint? ReadProcess(uint processId)
     {

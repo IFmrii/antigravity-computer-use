@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, renameSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approve, GrantPeriod, openStatus } from './approval.mjs';
+import { approve, buildElicitationRequest, decodeElicitationResult, GrantPeriod, openStatus } from './approval.mjs';
 import { validateProgram } from './program-policy.mjs';
 import { boundedResult } from './result.mjs';
 import { openPreview } from './preview.mjs';
@@ -43,8 +43,98 @@ function timing(op) {
   log('program-timing', Object.fromEntries(Object.entries(op.ms).map(([k,v])=>[k,Math.round(v)])));
 }
 
+const diagnosticsFile = join(state, 'diagnostics.jsonl');
+const diagnosticsPrevFile = join(state, 'diagnostics.prev.jsonl');
+const MAX_DIAGNOSTICS_BYTES = 262144;
+const MAX_DIAGNOSTIC_LINE_BYTES = 1024;
+const ALLOWED_DIAG_CHANNELS = new Set(['wpf', 'elicitation']);
+const ALLOWED_DIAG_MODES = new Set(['auto', 'wpf', 'elicitation']);
+const ALLOWED_DIAG_STAGES = new Set(['program', 'application', 'program-v2', 'application-v2']);
+const ALLOWED_DIAG_ACTIONS = new Set(['accept', 'decline', 'cancel', 'unknown']);
+const ALLOWED_DIAG_CAP_KEYS = new Set(['form', 'url']);
+const SAFE_DIAG_CODE = /^[A-Z0-9_]{1,32}$/u;
+const SAFE_DIAG_EXCEPTION = /^(?:[A-Z][A-Za-z0-9]{1,48}Exception|UnexpectedError)$/u;
+let diagnosticsDirReady = false;
+
+function sanitizeDiagnosticFields(event, fields) {
+  const out = { time: new Date().toISOString(), event: typeof event === 'string' ? event.slice(0, 48) : 'unknown' };
+  if (!fields || typeof fields !== 'object') return out;
+  for (const key of ['pid', 'approvalMs', 'policyMs', 'upstreamMs', 'durationMs']) {
+    if (Number.isSafeInteger(fields[key]) && fields[key] >= 0) out[key] = fields[key];
+  }
+  for (const key of ['clientElicitation', 'error']) {
+    if (typeof fields[key] === 'boolean') out[key] = fields[key];
+  }
+  if (ALLOWED_DIAG_MODES.has(fields.approvalMode)) out.approvalMode = fields.approvalMode;
+  if (ALLOWED_DIAG_CHANNELS.has(fields.approvalChannel)) out.approvalChannel = fields.approvalChannel;
+  if (ALLOWED_DIAG_CHANNELS.has(fields.channel)) out.channel = fields.channel;
+  if (ALLOWED_DIAG_CHANNELS.has(fields.from)) out.from = fields.from;
+  if (ALLOWED_DIAG_CHANNELS.has(fields.to)) out.to = fields.to;
+  if (ALLOWED_DIAG_STAGES.has(fields.stage)) out.stage = fields.stage;
+  if (ALLOWED_DIAG_ACTIONS.has(fields.action)) out.action = fields.action;
+  if (ALLOWED_DIAG_ACTIONS.has(fields.decision)) out.decision = fields.decision;
+  if (Array.isArray(fields.clientElicitationKeys)) {
+    out.clientElicitationKeys = fields.clientElicitationKeys.filter(k => ALLOWED_DIAG_CAP_KEYS.has(k));
+    out.clientElicitationKeyCount = fields.clientElicitationKeys.length;
+  }
+  if (typeof fields.code === 'number' && Number.isSafeInteger(fields.code)) out.code = fields.code;
+  else if (typeof fields.code === 'string' && SAFE_DIAG_CODE.test(fields.code)) out.code = fields.code;
+  if (typeof fields.reason === 'number' && Number.isSafeInteger(fields.reason)) out.reason = fields.reason;
+  else if (typeof fields.reason === 'string' && /^[a-z0-9 _-]{1,48}$/iu.test(fields.reason)) out.reason = fields.reason;
+  if (typeof fields.detail === 'string' && SAFE_DIAG_EXCEPTION.test(fields.detail)) out.detail = fields.detail;
+  if (Array.isArray(fields.tools)) out.tools = fields.tools.filter(t => permitted.has(t));
+  return out;
+}
+
+function writeDiagnostic(event, fields) {
+  try {
+    if (!diagnosticsDirReady) {
+      mkdirSync(state, { recursive: true });
+      diagnosticsDirReady = true;
+    }
+    const line = JSON.stringify(sanitizeDiagnosticFields(event, fields)) + '\n';
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (lineBytes > MAX_DIAGNOSTIC_LINE_BYTES) return;
+    try {
+      const currentSize = statSync(diagnosticsFile).size;
+      if (currentSize + lineBytes > MAX_DIAGNOSTICS_BYTES) {
+        try {
+          renameSync(diagnosticsFile, diagnosticsPrevFile);
+        } catch {
+          return;
+        }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return;
+    }
+    appendFileSync(diagnosticsFile, line, 'utf8');
+  } catch {
+    // Diagnostics logging must never disrupt MCP transport or authorization.
+  }
+}
+
 function log(event, fields = {}) {
-  process.stderr.write(JSON.stringify({ time: new Date().toISOString(), event, ...fields }) + '\n');
+  const line = JSON.stringify({ time: new Date().toISOString(), event, ...fields }) + '\n';
+  process.stderr.write(line);
+  writeDiagnostic(event, fields);
+}
+function stopRequested(path) {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+async function cleanupRun(directory) {
+  try {
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
+    return true;
+  } catch (error) {
+    log('local-state-cleanup-failed', { code: error.code, syscall: error.syscall });
+    return false;
+  }
 }
 function send(stream, frame) {
   if (!stream.destroyed && !stream.writableEnded) stream.write(JSON.stringify(frame) + '\n');
@@ -81,12 +171,23 @@ function numeric(name, fallback, min, max) {
   return value;
 }
 
+const defaultApprovalMode = release === 'win32' ? 'wpf' : 'auto';
+const approvalMode = (process.env.AG_CUA_APPROVAL_MODE ?? defaultApprovalMode).toLowerCase();
+if (!['auto', 'elicitation', 'wpf'].includes(approvalMode)) throw new Error('Invalid AG_CUA_APPROVAL_MODE');
+
 // Keep Antigravity's transport open, but never reuse a worker after its grants end.
 let handshake;
+let clientSupportsElicitation = false;
+let elicitationUnavailable = false;
 let route;
 let shutdown;
 let disconnected = false;
 const waiting = [];
+function useNativeElicitation() {
+  if (approvalMode === 'elicitation') return true;
+  if (approvalMode === 'wpf') return false;
+  return clientSupportsElicitation && !elicitationUnavailable;
+}
 function disconnect(reason, failed = false) {
   disconnected = true;
   process.stdin.pause();
@@ -103,11 +204,12 @@ async function start(replay = false) {
     join(root, '.cache/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js'),
   ].find(existsSync);
   if (!bin) throw new Error('Pinned DSH runtime missing. Run the build or extract the release archive.');
-  if (existsSync(stopFile)) throw new Error('Emergency stop is active. Run Resume.ps1 from the installation.');
+  if (stopRequested(stopFile)) throw new Error('Emergency stop is active. Run Resume.ps1 from the installation.');
   const longEdge = numeric('AG_CUA_LONG_EDGE', 1440, 320, 2048);
   const imageBytes = numeric('AG_CUA_IMAGE_BYTES', 1048576, 65536, 2097152);
   const maxElements = numeric('AG_CUA_MAX_ELEMENTS', 300, 10, 2000);
   const panelIdleMs = numeric('AG_CUA_PANEL_IDLE_MS', 1500, 0, 60000);
+  const elicitationTimeoutMs = numeric('AG_CUA_ELICIT_TIMEOUT_MS', 55000, 5000, 58000);
 
   await mkdir(state, { recursive: true });
   const localRun = await mkdtemp(join(state, 'cua-'));
@@ -138,7 +240,7 @@ async function start(replay = false) {
       maxBytes: ${imageBytes}${helperPath}
 `);
   } catch (error) {
-    await rm(localRun, { force: true, recursive: true });
+    await cleanupRun(localRun);
     throw error;
   }
   const inherited = new Set([
@@ -151,7 +253,7 @@ async function start(replay = false) {
     TEMP: scratch, TMP: scratch, TMPDIR: scratch, DSH_HOME: dshHome,
     DSH_PERMISSION_MODE: 'read-only', DSH_CUA_CONSENT: 'elicit', DSH_CUA_WORKSPACE: workspace,
   });
-  if (disconnected) { await rm(localRun, { force: true, recursive: true }); return; }
+  if (disconnected) { await cleanupRun(localRun); return; }
   const child = spawn(process.execPath, [bin, '--profile', 'cua-mcp', '--patch', patch], {
     cwd: localRun, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -160,15 +262,108 @@ async function start(replay = false) {
   const downstream = frame => send(process.stdout, { jsonrpc: '2.0', ...frame });
   const upstream = frame => send(child.stdin, { jsonrpc: '2.0', ...frame });
   const pending = new Map();
+  const clientRequests = new Map();
   const variables = new Set();
   const approvedTargets = new Set();
   let period, panel, timer, panelHideTimer;
   let rotating = false;
   let active;
+  function cancelClientRequests(reason) {
+    for (const [elicitId, entry] of clientRequests) {
+      clientRequests.delete(elicitId);
+      entry.cancel(reason);
+    }
+  }
+  function requestApproval(kind, payload, signal) {
+    if (!useNativeElicitation()) return approve(kind, payload, signal, log);
+    const start = performance.now();
+    const stage = kind === 'program-v2' ? 'program' : 'application';
+    const recordTiming = () => {
+      log('approval-timing', {
+        channel: 'elicitation',
+        stage,
+        approvalMs: Math.round(performance.now() - start),
+      });
+    };
+    if (!clientSupportsElicitation) {
+      log('approval-unavailable', { channel: 'elicitation', code: 'CLIENT_NO_ELICITATION' });
+      recordTiming();
+      return Promise.resolve('deny');
+    }
+    const params = buildElicitationRequest(kind, payload);
+    if (!params) {
+      log('approval-unavailable', { channel: 'elicitation', code: 'UNSAFE_TEXT' });
+      recordTiming();
+      return Promise.resolve('deny');
+    }
+    if (signal.aborted) {
+      recordTiming();
+      return Promise.resolve('deny');
+    }
+    const elicitId = `cua-elicit-${crypto.randomUUID()}`;
+    return new Promise(resolveDecision => {
+      let settled = false;
+      const finish = (decision, notifyCancel = false) => {
+        if (settled) return;
+        settled = true;
+        clientRequests.delete(elicitId);
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', onAbort);
+        if (notifyCancel) {
+          downstream({ method: 'notifications/cancelled', params: { requestId: elicitId, reason: 'Cancelled' } });
+        }
+        recordTiming();
+        resolveDecision(decision);
+      };
+      const onAbort = () => finish('deny', true);
+      const timeout = setTimeout(() => {
+        log('approval-timeout', { channel: 'elicitation', stage: kind });
+        finish('deny', true);
+      }, elicitationTimeoutMs);
+      clientRequests.set(elicitId, {
+        settle(frame) {
+          const hasError = Object.hasOwn(frame, 'error');
+          const hasResult = Object.hasOwn(frame, 'result');
+          if (hasError || !hasResult) {
+            const validErrorObject = hasError && !hasResult
+              && frame.error !== null && typeof frame.error === 'object' && !Array.isArray(frame.error)
+              && typeof frame.error.message === 'string';
+            const errorCode = validErrorObject && Number.isSafeInteger(frame.error.code)
+              ? frame.error.code
+              : (hasError && hasResult ? 'AMBIGUOUS_RESPONSE' : (hasError ? 'MALFORMED_ERROR' : 'MALFORMED_RESPONSE'));
+            log('approval-unavailable', { channel: 'elicitation', code: errorCode });
+            // Only fall back to native WPF in auto mode when the client returned a strict JSON-RPC
+            // Method Not Found (-32601) error with no result (meaning elicitation/create is unimplemented
+            // and the user was never shown an authorization prompt).
+            if (validErrorObject && errorCode === -32601 && approvalMode === 'auto' && release === 'win32' && !signal.aborted) {
+              elicitationUnavailable = true;
+              log('approval-fallback', { from: 'elicitation', to: 'wpf', reason: errorCode });
+              finish(approve(kind, payload, signal, log), false);
+              return;
+            }
+            finish('deny', false);
+            return;
+          }
+          const decision = decodeElicitationResult(kind, payload.scope, frame.result);
+          if (decision === 'deny') {
+            const rawAction = frame.result?.action;
+            const action = ALLOWED_DIAG_ACTIONS.has(rawAction) ? rawAction : 'unknown';
+            log('approval-declined', { channel: 'elicitation', stage, action });
+          }
+          finish(decision, false);
+        },
+        cancel() { finish('deny', true); },
+      });
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) { onAbort(); return; }
+      downstream({ id: elicitId, method: 'elicitation/create', params });
+    });
+  }
   function rotate(reason) {
     if (lifetime.signal.aborted) return;
     rotating = true;
     route = undefined;
+    cancelClientRequests(reason);
     interrupt('Local permissions ended. Reacquire application and window variables.');
     for (const [id, type] of pending) {
       if (type !== 'internal-reset') invalid(id, -32000, 'Local session ended.');
@@ -215,13 +410,20 @@ async function start(replay = false) {
 
   async function ensureStatusPanel(snap, signal, operation) {
     cancelPanelHide();
-    if (panel) {
-      panel.update(snap);
-      return true;
-    }
     if (period?.scope === 'timed' && snap.seconds <= 0) {
       rotate('permission deadline');
       return false;
+    }
+    if (useNativeElicitation()) return true;
+    if (panel) {
+      panel.update(snap);
+      const ok = await panel.ready.catch(() => false);
+      if (signal.aborted || operation !== active) return false;
+      if (!ok) {
+        rotate('permission panel unavailable');
+        return false;
+      }
+      return true;
     }
     let created;
     try {
@@ -237,11 +439,14 @@ async function start(replay = false) {
     try {
       ok = await created.ready;
     } catch {
-      rotate('permission panel unavailable');
+      ok = false;
+    }
+    if (signal.aborted || operation !== active) {
+      if (panel === created && !ok) hidePanelNow();
       return false;
     }
-    if (!ok || signal.aborted || operation !== active || panel !== created) {
-      rotate('permission panel unavailable or cancelled');
+    if (!ok || panel !== created) {
+      rotate('permission panel unavailable');
       return false;
     }
     return true;
@@ -252,6 +457,7 @@ async function start(replay = false) {
     timing(active);
     errorExit = failed;
     log('connection-end', { reason });
+    cancelClientRequests(reason);
     lifetime.abort();
     preview?.close();
     if (!rotating) process.stdin.pause();
@@ -303,7 +509,7 @@ async function start(replay = false) {
     const operation = { ...op, id, controller, program, sent:false };
     active = operation;
     try {
-      const decision = await approve('program-v2', {
+      const decision = await requestApproval('program-v2', {
         description: args.description, code: program.code, methods: program.observed,
         writes: program.writes, workspace, grants: [...approvedTargets].slice(-8),
       }, signal);
@@ -336,6 +542,15 @@ async function start(replay = false) {
 
   function request(frame) {
     if (lifetime.signal.aborted) return;
+    if (frame?.jsonrpc === '2.0' && !Object.hasOwn(frame, 'method') && Object.hasOwn(frame, 'id')
+      && (Object.hasOwn(frame, 'result') || Object.hasOwn(frame, 'error'))) {
+      const pendingClient = clientRequests.get(frame.id);
+      if (pendingClient) {
+        clientRequests.delete(frame.id);
+        pendingClient.settle(frame);
+      }
+      return;
+    }
     if (frame?.jsonrpc !== '2.0' || typeof frame.method !== 'string') {
       invalid(frame?.id, -32600, 'Expected a JSON-RPC request or notification.');
       return;
@@ -370,8 +585,15 @@ async function start(replay = false) {
     if (method === 'initialize' && initializeId === undefined) {
       handshake = frame;
       initializeId = id;
+      const elicitCap = params?.capabilities?.elicitation;
+      const isPlainElicit = elicitCap !== null && typeof elicitCap === 'object' && !Array.isArray(elicitCap);
+      clientSupportsElicitation = isPlainElicit
+        && (Object.keys(elicitCap).length === 0 || (elicitCap.form !== undefined && elicitCap.form !== false && elicitCap.form !== null));
       log('initialize', { client: params?.clientInfo?.name, protocol: params?.protocolVersion,
-        clientElicitation: params?.capabilities?.elicitation !== undefined });
+        clientElicitation: clientSupportsElicitation,
+        clientElicitationKeys: isPlainElicit ? Object.keys(elicitCap).slice(0, 8) : [],
+        approvalMode,
+        approvalChannel: useNativeElicitation() ? 'elicitation' : 'wpf' });
       pending.set(id, method);
       upstream({ ...frame, params: { ...params, capabilities: { elicitation: { form: {} } } } });
       return;
@@ -421,11 +643,13 @@ async function start(replay = false) {
     let decision = 'deny';
     if (frame.method === 'elicitation/create' && operation?.sent && !operation.approving && typeof text === 'string'
       && text.length <= 6000 && decisionLabel && !appDeny.test(text)) {
-      const signal = AbortSignal.any([lifetime.signal, operation.controller.signal]);
+      const appController = new AbortController();
+      const signal = AbortSignal.any([lifetime.signal, operation.controller.signal, appController.signal]);
       operation.approving = true;
+      operation.appCancel = { id: frame.id, controller: appController };
       phase(operation, 'approvalMs');
       try {
-        decision = await approve('application-v2', { prompt: text, workspace, scope: period?.scope ?? 'new' }, signal);
+        decision = await requestApproval('application-v2', { prompt: text, workspace, scope: period?.scope ?? 'new' }, signal);
         if (signal.aborted || operation !== active) {
           upstream({ id: frame.id, result: { action: 'decline' } });
           return;
@@ -444,6 +668,7 @@ async function start(replay = false) {
         }
       } finally {
         operation.approving = false;
+        operation.appCancel = undefined;
         if (operation.phase) phase(operation, 'upstreamMs');
       }
     }
@@ -457,6 +682,12 @@ async function start(replay = false) {
   frames(child.stdout, limits.upstreamBytes, frame => {
     if (lifetime.signal.aborted) return;
     if (frame?.jsonrpc !== '2.0') throw new Error('Child stdout was not MCP JSON-RPC.');
+    if (frame.method === 'notifications/cancelled') {
+      if (active?.appCancel && active.appCancel.id === frame.params?.requestId) {
+        active.appCancel.controller.abort();
+      }
+      return;
+    }
     if (frame.method && Object.hasOwn(frame, 'id')) {
       void applicationRequest(frame).catch(() => upstream({ id: frame.id, result: { action: 'decline' } }));
       return;
@@ -468,7 +699,7 @@ async function start(replay = false) {
       clearTimeout(startupTimer);
       if (frame.result) {
         frame.result.instructions = instruction;
-        frame.result.serverInfo = { name: 'antigravity-computer-use', version: '1.2.0' };
+        frame.result.serverInfo = { name: 'antigravity-computer-use', version: '1.3.0' };
       }
       if (replay) {
         if (!frame.result) { stop('worker reinitialization failed', true); return; }
@@ -536,8 +767,13 @@ async function start(replay = false) {
   }, badFrame);
   startupTimer = setTimeout(() => stop('upstream initialize deadline', true), 90000);
   const watch = setInterval(() => {
-    if (existsSync(stopFile)) disconnect('emergency stop');
-    else if (period?.expired()) rotate('permission deadline');
+    try {
+      if (stopRequested(stopFile)) disconnect('emergency stop');
+      else if (period?.expired()) rotate('permission deadline');
+    } catch (error) {
+      log('stop-marker-inaccessible', { code: error.code });
+      disconnect('stop marker inaccessible', true);
+    }
   }, 125);
   child.stderr.on('data', chunk => {
     if (!stderrBytes) log('worker-stderr', { message: 'Worker emitted diagnostics. Raw text suppressed for privacy.' });
@@ -549,8 +785,7 @@ async function start(replay = false) {
     if (!lifetime.signal.aborted) stop('upstream closed', code !== 0);
     clearInterval(watch);
     clearTimeout(exitTimer);
-    try { await rm(localRun, { recursive: true, force: true, maxRetries: 4 }); }
-    catch (error) { log('local-state-cleanup-failed', { code: error.code }); }
+    await cleanupRun(localRun);
     process.exitCode = errorExit || code !== 0 ? 1 : 0;
     if (rotating && !disconnected && !errorExit && code === 0) {
       await start(true).catch(startupError);

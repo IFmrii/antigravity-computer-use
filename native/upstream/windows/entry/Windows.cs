@@ -21,15 +21,16 @@ internal sealed class WindowState(ResolvedWindow window)
     internal nint Id => Handle;
     internal nint Handle { get; } = window.Handle;
     internal uint ProcessId { get; } = window.ProcessId;
-    private readonly Lazy<uint?> integrityLevel = new(() => ProcessIntegrity.ReadProcess(window.ProcessId));
     internal bool IsCurrent => Win32.GetWindowThreadProcessId(Handle, out var processId) != 0 && processId == ProcessId;
 
     internal void RequireControl()
     {
-        if (integrityLevel.Value is not { } level)
-            throw new NativeFailure("PERMISSION_DENIED", "The window owner's process integrity level could not be determined; only screenshots are allowed");
         var helperLevel = ProcessIntegrity.Read(Win32.GetCurrentProcess())
             ?? throw new NativeFailure("PERMISSION_DENIED", "The CUA helper's process integrity level is unavailable; only screenshots are allowed");
+        if (helperLevel < ProcessIntegrity.MediumIntegrityLevel)
+            throw new NativeFailure("PERMISSION_DENIED", ProcessIntegrity.LowIntegrityGuidance);
+        if (ProcessIntegrity.ReadProcess(ProcessId) is not { } level)
+            throw new NativeFailure("PERMISSION_DENIED", "The window owner's process integrity level could not be determined; only screenshots are allowed");
         if (level > helperLevel)
             throw new NativeFailure("PERMISSION_DENIED", "The window belongs to a process with higher privileges than the CUA helper; only screenshots are allowed");
     }

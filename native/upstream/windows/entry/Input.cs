@@ -200,12 +200,19 @@ internal static class Input
             throw new NativeFailure("UNSUPPORTED", $"Windows could not attach to the target UI thread (Win32 error {Marshal.GetLastWin32Error()}). Possible causes include UWP restrictions, an inactive or different desktop, or a missing input queue");
         try
         {
-            if (savedRecipient != 0) return action(targetThread, savedRecipient);
+            if (savedRecipient != 0)
+            {
+                RequireRecipient(window, savedRecipient);
+                return action(targetThread, savedRecipient);
+            }
             // SetFocus will fail for minimized window. Send to top level window anyway.
             Win32.SetFocus(window.Handle);
             var info = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
-            var recipient = Win32.GetGUIThreadInfo(targetThread, ref info) && info.Focus != 0
+            var candidate = Win32.GetGUIThreadInfo(targetThread, ref info) && info.Focus != 0
                 ? info.Focus : window.Handle;
+            var recipient = candidate == window.Handle || Win32.IsChild(window.Handle, candidate)
+                ? candidate : window.Handle;
+            RequireRecipient(window, recipient);
             return action(targetThread, recipient);
         }
         finally
@@ -216,6 +223,20 @@ internal static class Input
 
     private static nint WindowInputRecipient(WindowState window, RequestContext context)
         => WithWindowInputThread(window, context.Cancellation, (_, recipient) => recipient);
+
+    private static void RequirePosted(bool posted)
+    {
+        if (posted) return;
+        var error = Marshal.GetLastWin32Error();
+        var code = error == 5 ? "PERMISSION_DENIED" : error == 1400 ? "WINDOW_CHANGED" : "INPUT_BLOCKED";
+        throw new NativeFailure(code, $"Windows rejected the posted input message (Win32 error {error}); observe the target before retrying");
+    }
+
+    private static void RequireRecipient(WindowState window, nint recipient)
+    {
+        if (!window.IsCurrent || recipient == 0 || (recipient != window.Handle && !Win32.IsChild(window.Handle, recipient)))
+            throw new NativeFailure("WINDOW_CHANGED", "The input recipient is no longer within the selected window; read fresh application state");
+    }
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
     private static nint SendWindowKeyEvents(WindowState window, (Forms.Keys Key, bool Extended, bool Down)[] events,
@@ -237,16 +258,20 @@ internal static class Input
                 else if (key.Down && cancellation.IsCancellationRequested) continue;
                 else if (!key.Down && !window.PressedKeys.Contains(key.Key)) continue;
                 UpdateKeyboardState(state, key.Key, key.Down);
-                Win32.SetKeyboardState(state);
+                if (!Win32.SetKeyboardState(state))
+                    throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not update the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
                 var scan = Win32.MapVirtualKeyEx(key.Key, 4, layout);
                 var parameter = 1u | ((scan & 0xFF) << 16);
                 if (key.Extended || (scan & 0xFF00) == 0xE000) parameter |= 1u << 24;
                 if (!key.Down) parameter |= (1u << 30) | (1u << 31);
                 var message = key.Down ? 0x0100u : 0x0101u;
 
-                // Only held-input tracking uses the result. It's the same in callers view whether PostMessage failed or the target program doesn't process it.
                 var posted = Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter));
-                if (!posted && events.Length == 1) return 0;
+                if (!posted)
+                {
+                    if (events.Length == 1 && !key.Down) return 0;
+                    RequirePosted(false);
+                }
 
                 // Unlike system generated message or SendInput, application posted message doesn't carry a snapshot of keyboard state.
                 // SendMessage invokes target WndProc directly and behaves differently. The best thing we can do is to wait for some time for target window to process the message.
@@ -312,7 +337,9 @@ internal static class Input
                 if (recipient == 0)
                     recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
                 context.Check();
-                Win32.PostMessage(recipient, 0x0102u, (nuint)(ushort)character, (nint)1);
+                DesktopSession.RequireInteractive();
+                RequireRecipient(window, recipient);
+                RequirePosted(Win32.PostMessage(recipient, 0x0102u, (nuint)(ushort)character, (nint)1));
                 posted();
                 if (context.Config.TextEventIntervalMs > 0)
                     await Task.Delay(TimeSpan.FromMilliseconds(context.Config.TextEventIntervalMs * 2), context.Cancellation);
@@ -415,7 +442,8 @@ internal static class Input
                     throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not read the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
                 foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed, down: true);
                 // DO NOT set the mouse button state in SetKeyboardState. This can cause VSCode to hang.
-                Win32.SetKeyboardState(state);
+                if (!Win32.SetKeyboardState(state))
+                    throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not update the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
             }
 
             // Only a posted mouse-down can consume a peer's watch.
@@ -462,8 +490,13 @@ internal static class Input
         buttons = down ? buttons | messages.Mask : buttons & ~messages.Mask;
         return () =>
         {
-            if (!PostWindowMouse(window, recipient, down ? doubleClick ? messages.DoubleClick : messages.Down : messages.Up,
-                buttons, screen, 0, context)) return;
+            var posted = PostWindowMouse(window, recipient, down ? doubleClick ? messages.DoubleClick : messages.Down : messages.Up,
+                buttons, screen, 0, context);
+            if (!posted)
+            {
+                if (!down) return;
+                RequirePosted(false);
+            }
             window.MousePosition = position;
             window.MouseCapture = buttons == 0 ? null : new WindowMouseCapture(recipient, buttons);
             if (down) window.LastMouseDown = doubleClick ? null : new WindowMouseDown(recipient, button, screen, time);
@@ -484,7 +517,7 @@ internal static class Input
         WindowMousePoint(window, recipient, screen);
         return () =>
         {
-            PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, capture?.Buttons ?? 0, screen, 0, context);
+            RequirePosted(PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, capture?.Buttons ?? 0, screen, 0, context));
             window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
             return new HoverResult(true, HoverRoute.WindowMessage, false);
         };
@@ -544,14 +577,15 @@ internal static class Input
             HoldWindowModifiers(window, pressed);
             try
             {
-                PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, screen, 0, context);
+                RequirePosted(PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, screen, 0, context));
                 window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
                 for (var click = 0; click < count; click++)
                 {
                     context.Check();
-                    PostWindowMouse(window, recipient, supportDoubleClick && click % 2 == 1 ? messages.DoubleClick : messages.Down,
-                        messages.Mask, screen, hold, context, pressedDown);
-                    PostWindowMouse(window, recipient, messages.Up, 0, screen, click + 1 < count ? WindowMessageHoldMs : 0, null);
+                    DesktopSession.RequireInteractive();
+                    RequirePosted(PostWindowMouse(window, recipient, supportDoubleClick && click % 2 == 1 ? messages.DoubleClick : messages.Down,
+                        messages.Mask, screen, hold, context, pressedDown));
+                    RequirePosted(PostWindowMouse(window, recipient, messages.Up, 0, screen, click + 1 < count ? WindowMessageHoldMs : 0, null));
                 }
             }
             finally { ReleaseWindowModifiers(window, pressed); }
@@ -574,17 +608,18 @@ internal static class Input
             HoldWindowModifiers(window, pressed);
             try
             {
-                PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, from, 0, context);
+                RequirePosted(PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, from, 0, context));
                 window.MousePosition = new Win32.Point { X = from.X - geometry.Pixels.Left, Y = from.Y - geometry.Pixels.Top };
-                PostWindowMouse(window, recipient, messages.Down, messages.Mask, from, 0, context, pressedDown);
+                RequirePosted(PostWindowMouse(window, recipient, messages.Down, messages.Mask, from, 0, context, pressedDown));
                 var last = from;
                 try
                 {
                     for (var step = 1; step <= steps; step++)
                     {
                         context.Check();
+                        DesktopSession.RequireInteractive();
                         var screen = WindowState.Point(geometry, fromX + (toX - fromX) * step / steps, fromY + (toY - fromY) * step / steps);
-                        PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, messages.Mask, screen, delay, context);
+                        RequirePosted(PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, messages.Mask, screen, delay, context));
                         last = screen;
                         window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
                     }

@@ -1,14 +1,20 @@
 # 修改清单
 
+## 1.3.0
+
+- **授权通道选择与原生 MCP Elicitation 支持**：新增 MCP 原生 `elicitation/create` 表单授权协议及 `AG_CUA_APPROVAL_MODE`（`wpf` / `auto` / `elicitation`）控制；Windows 默认启用稳定的原生 WPF 弹窗，避免客户端上报 `capabilities.elicitation` 却未展示表单导致的无弹窗拒绝。`auto` 模式下仅在严格 JSON-RPC `-32601` 错误且无 `result` 时自动回退至本机 WPF，用户拒绝、取消、超时或畸形响应均严格 fail-closed，绝不二次弹窗。
+- **授权表单安全性、状态卡与诊断日志加固**：修复数字类型 `writes`（`0..22` 安全整数）在授权表单中的校验与展示，防止写入操作被误标为只读；修复悬浮状态卡初始化期间取消请求的竞态；新增白名单脱敏诊断日志 `.state/diagnostics.jsonl`（单条 ≤ 1024 字节、256 KiB 自动轮转、绝不记录代码正文或屏幕内容）；原生 `cua-approval.exe` 区分用户拒绝/超时（退出码 `1`）与内部异常（退出码 `2` 并仅输出 .NET 异常类名）。
+- **WPF 弹窗精简与截图刷新**：精简 `Approval.cs` / `Approval.xaml` 冗余控件，更新 `ApprovalTests.cs` 与 `docs/approval/` 示例图，新增完整 12 阶段 `tests/elicitation.test.mjs` 回归测试。
+- **Windows 低完整性检测与 Medium 完整性自修复**：新增 `scripts/PackageIntegrity.cs`，联动 `Registration.cs`、`Install.cmd`、`Check-Environment.ps1`，在安装与环境检查时对 5 个核心可执行文件执行语言无关的 NTFS 完整性级别检查与仅限 Medium 的免提权修复（Low Integrity 下返回退出码 `12` 与指引）。
+- **Windows 原生 Helper 捕获、输入与剪贴板加固**：增强 `WindowCapture.cs` 与 `ProcessIntegrity.cs` 对 Low Integrity 与提权/受保护窗口（`0x80070005`）拒绝的精确报错；`Input.cs` 新增目标子句柄归属校验（`RequireRecipient`）与投递结果检查（`RequirePosted`）；加固 `ClipboardPaste.cs`、`NativeServer.cs`、`Applications.cs`、`DesktopExecutor.cs`、`SharedRuntime.cs`、`Win32.cs`、`Windows.cs` 及 `src/preview.mjs` 异常诊断。
+
 ## 1.2.0
 
 - 原地升级时检查 Skill 的安装来源和 1.1.0 文件哈希，备份后替换。其他来源或本地改写的文件继续保留。
-- 重做 WPF 授权窗口，加入深浅双主题、精致入场/退场动效、代码语法高亮、可折叠风险提示与调用详情、必要权限核对清单、时效选择、拒绝反馈、悬浮授权状态卡和撤销。没有引入浏览器或新依赖。
-- 状态卡支持空闲自动隐藏（`AG_CUA_PANEL_IDLE_MS`，默认 1500 ms）并在下次调用时自动唤出。
-- 精简 `skills/antigravity-computer-use/SKILL.md` 并改造 `cua_get_api_reference` 支持按需分段查询（`summary` / `discovery` / `accessibility` / `screenshot` / `input` / `policy` / `full`），显著降低 Token 消耗。
-- 增强 `src/program-policy.mjs` 对原型污染键的拦截；增强 Windows Native Helper 窗口枚举诊断统计（`diagnostics`）、`APP_IDENTITY_UNAVAILABLE` 容错及内部审批/预览窗口排除逻辑。
+
+- 参照用户的 HTML 设计重做 WPF 授权窗口，加入主题、权限清单、期限选择、折叠详情、拒绝反馈、授权状态卡和撤销。没有引入浏览器或新依赖。
 - 保留逐次程序确认。首次应用或键鼠授权限定整组权限的时效。到期、撤销、重置会更换上游进程，旧窗口变量同时失效。
-- 添加窗口渲染、交互状态、时效、状态卡空闲收起、进程通信和重置后工具发现测试。更新 Skill、安装包和使用说明。
+- 添加窗口渲染、交互状态、时效、进程通信和重置后工具发现测试。更新 Skill、安装包和使用说明。上游 DSH、Windows Helper 与 macOS 源码不变。
 
 ## 1.1.0
 

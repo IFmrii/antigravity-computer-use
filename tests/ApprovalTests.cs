@@ -36,13 +36,12 @@ internal static class ApprovalTests
         if(request)
         {
             foreach(string key in
-                "Disclosure Remember Selector Original Source DetailCard".Split(' '))
+                "Disclosure Remember Selector Original DetailCard".Split(' '))
                 if(ui.Get<FrameworkElement>(key).Visibility==
                     Visibility.Visible) ids.Add(key);
 
             if(ids.Contains("Selector"))
                 ids.AddRange(new[]{"Timed","Session"});
-            if(ids.Contains("Source")) ids.Add("Code");
             if(ids.Contains("DetailCard")) ids.Add("Details");
         }
 
@@ -105,26 +104,15 @@ internal static class ApprovalTests
         Assert(!allow.IsEnabled && !review.Ready,"unchecked required permission");
         row.IsChecked=true;
         Assert(allow.IsEnabled && review.Choice()==10,"restored");
-        var doc=review.Get<RichTextBox>("Code").Document;
-        Assert(new TextRange(doc.ContentStart,doc.ContentEnd).Text.Replace("\r\n","\n").TrimEnd('\n')==code,"code projection");
+        Assert(review.View.FindName("Source")==null,"source control removed");
+        Assert(review.View.FindName("Code")==null,"code control removed");
         review.Get<Button>("Toggle").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert(review.Get<Border>("DetailCard").Visibility==Visibility.Visible,"expanded details");
+        string details=review.Get<TextBox>("Details").Text;
+        foreach(string line in code.Split('\n'))
+            Assert(details.IndexOf(line,StringComparison.Ordinal)<0,
+                "source line in details");
         Render(review,"details",560,940,1,46500);
-        string exact="var x = '值';\r\n\t// check\ninspect(x);  ";
-        var sample=new Approval(
-            "program-v2",Json("exact",exact));
-        var para=(Paragraph)sample.Get<RichTextBox>("Code")
-            .Document.Blocks.FirstBlock;
-
-        string actual="";
-        foreach(Run run in para.Inlines) actual+=run.Text;
-
-        Assert(actual==exact && para.Inlines.Count>1,
-            "exact runs");
-
-        Assert(Double.IsPositiveInfinity(
-            review.Get<RichTextBox>("Code").MaxHeight),
-            "full source");
 
         Assert(Approval.Fit(-2000,-1920,0,420)==-1920 &&
             Approval.Fit(-10,-1920,0,420)==-420,

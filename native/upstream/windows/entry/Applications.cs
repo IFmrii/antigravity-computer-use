@@ -142,9 +142,13 @@ internal static class Applications
                 ?? throw new NativeFailure("APP_IDENTITY_UNAVAILABLE", "The application executable is unavailable");
             return CanonicalPath(path);
         }
-        catch (System.ComponentModel.Win32Exception)
+        catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 5)
         {
             throw new NativeFailure("PERMISSION_DENIED", "Windows refused the application identity; its privilege level may exceed the helper's");
+        }
+        catch (System.ComponentModel.Win32Exception error)
+        {
+            throw new NativeFailure("APP_IDENTITY_UNAVAILABLE", $"The application identity could not be read (Win32 error {error.NativeErrorCode})");
         }
         catch (ArgumentException) { throw new NativeFailure("STALE_APP", "The selected process has exited"); }
     }

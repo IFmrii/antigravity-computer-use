@@ -2,6 +2,29 @@
 
 All notable changes to **Antigravity Computer Use** are documented in this file.
 
+## [1.3.0] - 2026-12-23
+
+### Added
+- **MCP 原生 Elicitation 授权与多通道控制**：
+  - 支持 MCP `elicitation/create` 表单授权协议，新增 `AG_CUA_APPROVAL_MODE`（`wpf` / `auto` / `elicitation`）与 `AG_CUA_ELICIT_TIMEOUT_MS` 配置。
+  - 新增白名单脱敏诊断日志 `.state/diagnostics.jsonl`（单条 ≤ 1024 B，总大小 256 KiB 硬上限自动轮转，轮转失败放弃追加，绝不记录代码正文或屏幕内容）。
+  - 新增 `tests/elicitation.test.mjs` 12 阶段单元与端到端回归测试套件。
+- **Windows NTFS 完整性级别检查与自修复**：
+  - 新增 `scripts/PackageIntegrity.cs`，为 `node.exe`、`dsh-cua-windows.exe`、`cua-approval.exe`、`cua-preview.exe`、`cua-register.exe` 提供语言无关的完整性检测与仅限 Medium 的自动修复。
+  - `Install.cmd`、`native/Registration.cs` 与 `scripts/Check-Environment.ps1` 集成 Low Integrity 检测（返回退出码 `12` 及免提权修复说明）。
+
+### Fixed
+- **修复部分客户端下无弹窗直接拒绝问题**：Windows 平台默认授权通道设为本机原生 `wpf` 弹窗，避免客户端在 `initialize` 声明 `capabilities.elicitation` 但不渲染交互界面时直接拒绝执行；`auto` 模式下仅对严格 JSON-RPC `-32601`（Method Not Found，无 `result` 且 `error.message` 为字符串）回退至本机 WPF，拒绝/取消/超时/畸形错误严格 fail-closed 绝不二次弹窗。
+- **修复写入次数展示缺陷**：统一 `writes` 校验范围为 `0..22` 安全整数并正确展示潜在写入/输入次数，避免写入操作在授权表单中被误标为只读。
+- **修复状态面板取消竞态**：修复 `ensureStatusPanel` 初始化等待期间请求被取消时的竞态与误轮转问题。
+- **增强原生授权程序与预览异常可观测性**：`cua-approval.exe` 区分用户拒绝/超时（退出码 `1`）与内部异常（退出码 `2` 并仅向 `stderr` 输出 .NET 异常类名）；`src/preview.mjs` 增加 `preview-unavailable` 启动错误日志。
+
+### Changed
+- **Windows 原生 Helper 捕获与输入加固**：
+  - `WindowCapture.cs`、`ProcessIntegrity.cs` 区分 Low Integrity 与提权/受保护窗口（`0x80070005`）截图拒绝并返回明确指引。
+  - `Input.cs` 新增子句柄归属校验（`RequireRecipient`）与消息投递校验（`RequirePosted`）；同步加固 `ClipboardPaste.cs`、`NativeServer.cs`、`Applications.cs`、`DesktopExecutor.cs`、`SharedRuntime.cs`、`Win32.cs`、`Windows.cs`。
+- 精简 `native/Approval.cs` / `native/Approval.xaml` 冗余预览控件，刷新 `docs/approval/` 示例图并更新 `tests/ApprovalTests.cs`、`tests/windows-desktop.mjs`。
+
 ## [1.2.0] - 2026-12-19
 
 ### Added

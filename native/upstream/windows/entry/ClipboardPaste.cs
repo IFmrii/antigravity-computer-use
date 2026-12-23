@@ -30,7 +30,15 @@ internal sealed class ClipboardPaste
         if (payload.Length > maximumBytes) throw new NativeFailure("CLIPBOARD_LIMIT", "The paste content exceeds maxClipboardBytes");
         var nativeFormat = format == "html" ? Win32.RegisterClipboardFormat("HTML Format") : 13u;
         if (nativeFormat == 0) throw new NativeFailure("CLIPBOARD_UNAVAILABLE", "Windows could not register the requested clipboard format");
-        if (!Win32.OpenClipboard(control.Handle)) throw new NativeFailure("CLIPBOARD_BUSY", "Another application is using the clipboard");
+        if (!Win32.OpenClipboard(control.Handle))
+        {
+            var error = Marshal.GetLastWin32Error();
+            var occupied = Win32.GetOpenClipboardWindow() != 0;
+            throw new NativeFailure(
+                occupied ? "CLIPBOARD_BUSY" : "CLIPBOARD_UNAVAILABLE",
+                occupied ? $"Another application is using the clipboard (Win32 error {error})"
+                         : $"Windows denied access to the clipboard (Win32 error {error})");
+        }
         try
         {
             if (!Win32.EmptyClipboard()) throw new NativeFailure("CLIPBOARD_UNAVAILABLE", "Windows refused clipboard replacement");
@@ -41,8 +49,11 @@ internal sealed class ClipboardPaste
 
     internal async Task Paste(WindowState window, string text, string format, int maximumBytes, RequestContext context)
     {
+        DesktopSession.RequireInteractive();
+        window.RequireControl();
         await context.Sta.Invoke(control =>
         {
+            DesktopSession.RequireInteractive();
             SetClipboard(control, text, format, maximumBytes);
 
             // WM_PASTE is private convention for Win32 Edit and NotePad.

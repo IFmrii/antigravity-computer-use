@@ -128,11 +128,6 @@ internal sealed class Approval
     static readonly Regex UnsafeText = new Regex(
         @"[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]");
 
-    static readonly Regex Tokens = new Regex(
-        @"(?<comment>//[^\r\n]*)|(?<str>""(?:\\.|[^""\\\r\n])*""|'(?:\\.|[^'\\\r\n])*')|(?<key>\b(?:var|let|const|await|true|false|null|undefined)\b)|(?<fn>\b[A-Za-z_$][A-Za-z0-9_$]*(?=\s*\())|(?<num>\b\d+\b)",
-        RegexOptions.CultureInvariant,
-        TimeSpan.FromMilliseconds(300));
-
     internal T Get<T>(string name) where T : FrameworkElement
     {
         return (T)View.FindName(name);
@@ -176,7 +171,7 @@ internal sealed class Approval
         {
             return new ProgramReview
             {
-                description = "旧版请求无法分栏，请核对下方的完整原文。",
+                description = "旧版请求未提供可识别的调用信息，请确认操作目的。",
                 code = text,
                 methods = new string[0],
                 grants = new string[0]
@@ -1649,9 +1644,6 @@ internal sealed class Approval
                     ? "M0,3 L4,7 8,3"
                     : "M1,1 L5,5 1,9");
 
-        Get<RichTextBox>("Code").MaxHeight =
-            expand ? Double.PositiveInfinity : 128;
-
         if (window != null)
         {
             View.Dispatcher.BeginInvoke(
@@ -1834,12 +1826,12 @@ internal sealed class Approval
         if (required.Count == 0)
         {
             Row(
-                "检查程序结果",
-                "核对下方代码及其可能返回的数据");
+                "确认操作范围",
+                "核对操作目的及可能返回的数据");
         }
 
         hint =
-            "请核对代码，勿轻信模型自述。删除、付款或外发前请单独确认。";
+            "请核对操作范围和调用详情，勿轻信模型自述。删除、付款或外发前请单独确认。";
 
         Get<TextBox>("Details").Text =
             "调用方法  " +
@@ -1852,72 +1844,11 @@ internal sealed class Approval
                 : String.Join("\n", review.grants)) +
             "\n\n" +
             context;
-
-        var box = Get<RichTextBox>("Code");
-
-        var doc = new FlowDocument
-        {
-            PagePadding = new Thickness(0),
-            LineHeight = 20,
-            FontFamily = box.FontFamily,
-            FontSize = 13,
-            Foreground = ColorOf("#E2EDF4"),
-            IsHyphenationEnabled = false
-        };
-
-        var p = new Paragraph
-        {
-            Margin = new Thickness(0)
-        };
-
-        int at = 0;
-
-        foreach (Match token in Tokens.Matches(review.code))
-        {
-            if (token.Index > at)
-            {
-                p.Inlines.Add(
-                    new Run(
-                        review.code.Substring(
-                            at,
-                            token.Index - at)));
-            }
-
-            var rgb = token.Groups["key"].Success
-                ? "#C5B5FF"
-                : token.Groups["fn"].Success
-                    ? "#86D8FA"
-                    : token.Groups["str"].Success
-                        ? "#8DE4C6"
-                        : token.Groups["num"].Success
-                            ? "#FFCA94"
-                            : "#ADBECC";
-
-            p.Inlines.Add(
-                new Run(token.Value)
-                {
-                    Foreground = ColorOf(rgb)
-                });
-
-            at = token.Index + token.Length;
-        }
-
-        if (at < review.code.Length)
-        {
-            p.Inlines.Add(
-                new Run(review.code.Substring(at)));
-        }
-
-        doc.Blocks.Add(p);
-
-        box.Document = doc;
     }
 
     void PermissionContent(string text)
     {
         Check(text, 8500);
-
-        Hide("Source");
 
         var plain = text.Replace("\r\n", "\n");
 
@@ -2063,7 +1994,7 @@ internal sealed class Approval
             Label("Scope", ScopeText(scope));
 
             hint =
-                "沿用当前授权期限。每段操作代码仍需单独确认。";
+                "沿用当前授权期限。每次操作仍需单独确认。";
         }
     }
 
@@ -2075,10 +2006,10 @@ internal sealed class Approval
         Get<Border>("Selector").Opacity = on ? 1 : .45;
 
         hint = Choice() == 10
-            ? "断开连接或撤销时失效。每段代码仍需确认。"
+            ? "断开连接或撤销时失效。每次操作仍需单独确认。"
             : Choice() == 12
-                ? "本次执行结束后清除全部授权和变量。每段代码仍需确认。"
-                : "到期或撤销时清除全部授权和变量。每段代码仍需确认。";
+                ? "本次执行结束后清除全部授权和变量。每次操作仍需单独确认。"
+                : "到期或撤销时清除全部授权和变量。每次操作仍需单独确认。";
 
         Refresh();
     }
@@ -3215,7 +3146,7 @@ internal sealed class Approval
         try
         {
             if (args.Length != 1)
-                return 1;
+                return 2;
 
             using (var reader = new StreamReader(
                 Console.OpenStandardInput(),
@@ -3229,9 +3160,16 @@ internal sealed class Approval
                     .Show(reader);
             }
         }
-        catch
+        catch (Exception error)
         {
-            return 1;
+            try
+            {
+                Console.Error.WriteLine(error.GetType().Name);
+            }
+            catch
+            {
+            }
+            return 2;
         }
     }
 }

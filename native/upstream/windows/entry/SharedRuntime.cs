@@ -73,7 +73,10 @@ internal static class SharedRuntime
         var startup = new StartupInfo { Size = Marshal.SizeOf(typeof(StartupInfo)) };
         if (!CreateProcessW(executable, commandLine, 0, 0, false, CreateBreakawayFromJob | CreateNoWindow,
                 0, Path.GetDirectoryName(executable), ref startup, out var process))
-            throw Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error());
+        {
+            var error = Marshal.GetLastWin32Error();
+            throw new NativeFailure("NATIVE_STARTUP", $"Windows failed to start the shared desktop service (Win32 error {error})");
+        }
         if (process.Thread != 0) Win32.CloseHandle(process.Thread);
         if (process.Process != 0) Win32.CloseHandle(process.Process);
     }

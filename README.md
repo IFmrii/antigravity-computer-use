@@ -3,7 +3,7 @@
 > **专为 Google Antigravity 打造的本地 Windows 桌面控制 MCP 插件与 Skill**——基于 DeepSeek Harness (`dsh-v0.3.0-rc.3`) 深度移植与安全加固，开箱即用、零云端依赖、原生 WPF 审批弹窗全程护航。
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows)
-![Version](https://img.shields.io/badge/Version-1.2.0-2EA043)
+![Version](https://img.shields.io/badge/Version-1.3.0-2EA043)
 ![Protocol](https://img.shields.io/badge/Protocol-MCP%20stdio%20%2B%20Antigravity%20Skill-6F42C1)
 ![Upstream](https://img.shields.io/badge/Upstream-DeepSeek%20Harness%20v0.3.0--rc.3-0969DA)
 ![License](https://img.shields.io/badge/License-MIT-blue)
@@ -15,21 +15,22 @@
 **Antigravity Computer Use** 将 DeepSeek Harness 强大的本地桌面自动化能力（Windows UI Automation、窗口捕获、控件调用与键鼠模拟）移植封装为标准的 **Antigravity Skill + MCP (stdio) 插件**。
 
 - **完全本地运行，免账号零密钥**：发行包内已捆绑官方校验的 Node.js 24.24.0、锁定版 DSH CLI、重新编译的 Windows Native Helper 及独立的原生 WPF 审批/状态浮窗程序；**无需安装或启动 DeepSeek Harness 客户端，无需登录 DeepSeek 账号，无需填写任何 DeepSeek API Key**。
-- **人机共治的原生安全审批**：每一段模型请求执行的脚本都会经过 AST 语法白名单校验，并在本机弹出紧凑精致的 Windows 原生 WPF 审批窗口——清晰展示模型自述、语法高亮的精确代码、必要权限勾选清单、风险提示与授权时效。
+- **人机共治的双通道安全审批**：每一段模型请求执行的脚本都会经过 AST 语法白名单校验；Windows 默认采用独立原生 WPF 审批弹窗（亦支持通过 `AG_CUA_APPROVAL_MODE` 按需切换 `auto` / MCP 原生 `elicitation` 表单），清晰展示模型自述、调用详情、必要权限勾选清单、风险提示与授权时效。
 - **极致低 Token 消耗设计**：内建精简版 `SKILL.md`（仅约 2 KB），并改造 `cua_get_api_reference` 支持**按需分段查询**（默认返回轻量摘要 `summary`，按需再请求 `discovery` / `accessibility` / `screenshot` / `input` / `policy` / `full`），优先引导模型使用后台 UI Automation 而非频繁截屏。
+- **低完整性自修复与脱敏可观测性**：安装与自检内置与系统语言无关的 NTFS 完整性级别检查与仅限 Medium 的免提权修复；服务端新增白名单脱敏诊断日志 `.state/diagnostics.jsonl` 与原生程序异常退出码区分，方便排查问题且不泄露代码或屏幕内容。
 - **随时可中断、可撤销、可急停**：支持 2 秒防误触锁定、55 秒自动拒绝、15 分钟限时或单次授权、空闲自动收起的权限状态浮窗、连按三次 `Esc` 撤销权限、一键「紧急停止」与系统托盘中止连接。
 
 ---
 
 ## 🖥️ 原生 Windows 授权界面一览
 
-1.2.0 采用完全独立的原生 WPF 窗口（无浏览器内核、无在线字体/CDN 依赖），支持深色/浅色主题一键切换、代码语法高亮、可折叠风险提示与调用详情、权限时效选择以及自动隐藏的悬浮状态卡：
+1.3.0 采用完全独立的原生 WPF 窗口（无浏览器内核、无在线字体/CDN 依赖），支持深色/浅色主题一键切换、可折叠风险提示与调用详情、权限时效选择以及自动隐藏的悬浮状态卡：
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/approval/program.png" alt="单次代码审批（语法高亮）" width="380" /><br />
-      <b>单次代码审批（深色主题 · 语法高亮）</b>
+      <img src="docs/approval/program.png" alt="单次代码审批（深色主题）" width="380" /><br />
+      <b>单次代码审批（深色主题 · 权限清单）</b>
     </td>
     <td align="center" width="50%">
       <img src="docs/approval/application.png" alt="应用访问授权（深色主题）" width="380" /><br />
@@ -42,8 +43,8 @@
       <b>浅色主题一键切换</b>
     </td>
     <td align="center" width="50%">
-      <img src="docs/approval/risk.png" alt="风险提示展开态" width="380" /><br />
-      <b>可展开风险提示与权限核对</b>
+      <img src="docs/approval/details.png" alt="调用详情展开态" width="380" /><br />
+      <b>可展开调用详情与风险核对</b>
     </td>
   </tr>
 </table>
@@ -53,7 +54,7 @@
   <b>已授权悬浮状态卡（带倒计时、空闲自动收起、点击撤销或聚焦连按三次 Esc 立即撤销）</b>
 </p>
 
-更多界面状态预览：[系统键鼠审批](docs/approval/input.png) · [仅本次授权](docs/approval/once.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
+更多界面状态预览：[系统键鼠审批](docs/approval/input.png) · [风险提示](docs/approval/risk.png) · [仅本次授权](docs/approval/once.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
 
 ---
 
@@ -79,11 +80,11 @@
 ### 方式一：一键脚本安装（推荐，开箱即用）
 
 1. 前往本仓库的 **[Releases](../../releases)** 页面，下载最新版离线发行包：
-   - `antigravity-computer-use-1.2.0-win-x64.zip`
-   - `antigravity-computer-use-1.2.0-win-x64.zip.sha256`（可选，推荐校验）
+   - `antigravity-computer-use-1.3.0-win-x64.zip`
+   - `antigravity-computer-use-1.3.0-win-x64.zip.sha256`（可选，推荐校验）
 2. （推荐）在 PowerShell 中核对压缩包 SHA256 哈希：
    ```powershell
-   Get-FileHash .\antigravity-computer-use-1.2.0-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\antigravity-computer-use-1.3.0-win-x64.zip -Algorithm SHA256
    ```
 3. 将 ZIP **完整解压**到一个较短且可写的本地目录（例如 `D:\Tools\antigravity-computer-use`）。请保留整个目录，不要在压缩包预览中直接运行，安装后请勿移动该目录。
 4. 选择安装范围（**二选一**）：
@@ -95,7 +96,7 @@
 5. **完整退出并重新打开 Antigravity 客户端**（仅刷新窗口可能无法加载新注册的 MCP 工具）。
 6. 打开新对话，直接描述桌面任务（例如“帮我看看当前打开了哪些记事本窗口”）或输入 `/antigravity-computer-use` 即可触发。
 
-> **安全备份机制**：安装脚本只会合并 `mcp_config.json` 中的 `antigravity-computer-use` 服务条目与对应的 Skill，并在修改前将原有配置按原始字节备份到配置目录旁的 `.cua-backups`（备份文件可能含其他服务的密钥，切勿提交到版本库或分享给他人）。如检测到同名外来服务或被你手动修改过的 Skill，安装脚本会自动停止以保护你的配置。
+> **安全备份与完整性机制**：安装脚本只会合并 `mcp_config.json` 中的 `antigravity-computer-use` 服务条目与对应的 Skill，并在修改前将原有配置按原始字节备份到配置目录旁的 `.cua-backups`（备份文件可能含其他服务的密钥，切勿提交到版本库或分享给他人）。如检测到同名外来服务或被你手动修改过的 Skill，安装脚本会自动停止以保护你的配置；安装器同时会校验核心可执行文件的 NTFS 完整性级别，遇到 Low Integrity（退出码 `12`）时会给出免提权修复指引。
 
 ### 方式二：作为 Antigravity 原生插件安装（可选）
 
@@ -125,11 +126,15 @@ agy plugin install "D:\Tools\antigravity-computer-use"
 
 | 环境变量 | 默认值 | 允许范围 / 说明 |
 | --- | --- | --- |
+| `AG_CUA_APPROVAL_MODE` | `wpf`（Windows） | 授权通道：`wpf`（本机原生弹窗）、`auto`（优先 MCP elicitation，仅严格 `-32601` 协议错误时回退 WPF）、`elicitation`（仅原生 MCP 表单） |
+| `AG_CUA_ELICIT_TIMEOUT_MS` | `55000` | 原生 MCP elicitation 表单等待超时，毫秒（`5000` ~ `58000`） |
 | `AG_CUA_LONG_EDGE` | `1440` | 截图最长边像素上限（`320` ~ `2048`） |
 | `AG_CUA_IMAGE_BYTES` | `1048576` | 单张截图编码体积上限，字节（`65536` ~ `2097152`，即 64 KB ~ 2 MB） |
 | `AG_CUA_MAX_ELEMENTS` | `300` | UI Automation 界面树默认最大节点数（`10` ~ `2000`） |
 | `AG_CUA_PANEL_IDLE_MS` | `1500` | 授权状态悬浮卡空闲自动隐藏延迟，毫秒（`0` ~ `60000`；`0` 表示操作结束立即隐藏） |
 | `AG_CUA_PREVIEW` | 关闭 | 设为 `1` 时，用独立窗口叠加预览最近一次返回的单张截图与可匹配的请求坐标 |
+
+> **脱敏诊断日志**：服务会自动将经过字段白名单脱敏的结构化运行事件（握手通道、授权耗时、异常退出码与 .NET 异常类名，不含代码正文或屏幕内容）写入 `.state/diagnostics.jsonl`（单条 ≤ 1024 字节，超过 256 KiB 自动轮转）。
 
 ---
 
@@ -141,8 +146,9 @@ agy plugin install "D:\Tools\antigravity-computer-use"
 2. **双层独立本地审批（`src/approval.mjs` + `native/Approval.cs`）**：
    - **代码级逐次审批**：每段代码必须经用户核对后放行；窗口弹出后有 **2 秒锁定保护**防误触，按 `Esc`、关闭或等待 **55 秒**均默认拒绝。
    - **应用与系统输入分层授权**：首次访问某个应用或请求系统级键鼠输入时会单独弹窗确认，可选**仅本次**、**15 分钟**或**当前会话**；后续追加权限不会延长初始倒计时，且**不会跳过后续代码的逐次审批**。
-3. **高危目标原生拦截**：在代理层与 Windows Native Helper 层双端拒绝常见终端、脚本宿主、系统敏感工具与密码管理器（如 `cmd`、`powershell`、`pwsh`、`wt`、`regedit`、`taskmgr`、`1Password`、`KeePass`、`Bitwarden`、`LastPass`、`Antigravity.exe` 及审批/预览窗口自身）。
-4. **防提示词注入与隐私隔离**：Skill 与 MCP 指令均明确要求模型将屏幕文本与返回结果视为**不可信外部数据**，禁止听从画面内嵌指令；每次连接使用独立的临时工作目录并在正常退出时自动清理；原生窗口文本过滤不可见控制符与双向文本欺骗字符（BiDi）。
+   - **严禁拒绝后二次弹窗**：`auto` 模式下，用户明确拒绝、取消、超时或畸形响应均严格 fail-closed，绝不触发另一通道重复弹窗。
+3. **高危目标原生拦截与窗口句柄校验**：在代理层与 Windows Native Helper 层双端拒绝常见终端、脚本宿主、系统敏感工具与密码管理器（如 `cmd`、`powershell`、`pwsh`、`wt`、`regedit`、`taskmgr`、`1Password`、`KeePass`、`Bitwarden`、`LastPass`、`Antigravity.exe` 及审批/预览窗口自身）；输入投递前严格校验目标子句柄归属（`RequireRecipient`）与系统投递结果（`RequirePosted`）。
+4. **防提示词注入与隐私隔离**：Skill 与 MCP 指令均明确要求模型将屏幕文本与返回结果视为**不可信外部数据**，禁止听从画面内嵌指令；每次连接使用独立的临时工作目录并在正常退出时自动清理；原生窗口文本与 elicitation 表单均过滤不可见控制符与双向文本欺骗字符（BiDi）。
 
 > **重要提醒**：请勿对包含登录密码、支付页面、密钥管理器或敏感私人文档的窗口授予访问权限；在涉及删除文件、发送消息或资金操作前，请务必人工核对实际执行代码与目标窗口。完整审查细节请参阅 [docs/SECURITY.md](docs/SECURITY.md)。
 
@@ -159,15 +165,16 @@ agy plugin install "D:\Tools\antigravity-computer-use"
 - **原生插件卸载**：通过 Antigravity 插件管理界面卸载。卸载并重启 Antigravity 后即可删除安装目录（配置备份默认保留）。
 
 ### 诊断与自检
-在解压目录中运行自带的自检与策略测试（无需额外安装 Node.js）：
+在解压目录中运行自带的自检与回归测试（无需额外安装 Node.js）：
 
 ```powershell
 .\runtime\node.exe .\tests\policy.test.mjs
-.\runtime\node.exe .\tests\smoke.mjs
+.\runtime\node.exe .\tests\smoke.mjs --cancel
+.\runtime\node.exe .\tests\elicitation.test.mjs
 ```
 
 或在允许本地脚本的 PowerShell 环境中运行：
-- `.\scripts\Check-Environment.ps1`：检查运行环境与组件完整性
+- `.\scripts\Check-Environment.ps1`：检查运行环境、组件完整性与 NTFS 完整性级别
 - `.\scripts\Test-Mcp.ps1`：验证 MCP stdio 协议握手与工具发现
 - `.\scripts\Diagnose.ps1`：执行综合诊断
 
