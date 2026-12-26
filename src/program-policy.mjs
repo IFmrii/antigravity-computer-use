@@ -2,12 +2,19 @@ import { stripTypeScriptTypes } from 'node:module';
 import { parse } from '../vendor/acorn.mjs';
 import { traceFor } from './preview.mjs';
 
-const methods = new Set([
-  'getCapabilities', 'listApps', 'findApps', 'getState', 'getApp',
-  'getWindows', 'getWindow', 'launch', 'activate', 'show', 'getAccessibilityTree',
-  'listActions', 'getActionSchema', 'invoke', 'performAction', 'setValue', 'selectText',
-  'getScreenshot', 'mouseMove', 'click', 'scroll', 'drag', 'typeText', 'paste', 'pressKey',
+const observations = new Set([
+  'getCapabilities', 'listApps', 'findApps', 'getState', 'getWindows', 'getWindow',
+  'getAccessibilityTree', 'listActions', 'getActionSchema', 'getScreenshot',
+]);
+const collection = new Set([
   'slice', 'includes', 'startsWith', 'endsWith', 'toLowerCase', 'find', 'filter', 'map',
+  'split', 'join', 'trim', 'indexOf',
+]);
+const methods = new Set([
+  ...observations, 'getApp', 'launch', 'activate', 'show',
+  'invoke', 'performAction', 'setValue', 'selectText',
+  'mouseMove', 'click', 'scroll', 'drag', 'typeText', 'paste', 'pressKey',
+  ...collection,
 ]);
 const unsafeKey = new Set(['__proto__','constructor','prototype']);
 const fields = new Set([
@@ -54,14 +61,16 @@ export function validateProgram(args, retained = new Set()) {
   let calls = 0;
   let screenshots = 0;
   let writes = 0;
+  let splitCalls = 0;
+  let joinCalls = 0;
   const observed = [];
   const variables = new Set(retained);
   const declared = [];
-  const observations = new Set([
-    'getCapabilities', 'listApps', 'findApps', 'getState', 'getWindows', 'getWindow',
-    'getAccessibilityTree', 'listActions', 'getActionSchema', 'getScreenshot',
-  ]);
-  const collection = new Set(['slice', 'includes', 'startsWith', 'endsWith', 'toLowerCase', 'find', 'filter', 'map']);
+  const stringLiteral = (node, minLen, maxLen) =>
+    node?.type === 'Literal' && typeof node.value === 'string' && !node.regex
+    && node.value.length >= minLen && node.value.length <= maxLen;
+  const intLiteral = (node, min, max) =>
+    node?.type === 'Literal' && Number.isInteger(node.value) && node.value >= min && node.value <= max;
 
   function expression(node, callback, output = false) {
     if (++nodes > 240) unsupported('expression limit exceeded');
@@ -96,6 +105,31 @@ export function validateProgram(args, retained = new Set()) {
             expression(callee.object, callback);
           }
         } else unsupported('call target');
+        if (method === 'trim' && node.arguments.length !== 0) {
+          unsupported('trim takes no arguments');
+        }
+        if (method === 'split') {
+          if (callback || ++splitCalls > 4
+            || node.arguments.length !== 2
+            || !stringLiteral(node.arguments[0], 1, 4)
+            || !intLiteral(node.arguments[1], 1, 2000)) {
+            unsupported('split is disallowed in callbacks and requires a short non-empty string literal (1..4 chars) and explicit integer limit (1..2000), max 4 calls');
+          }
+        }
+        if (method === 'join') {
+          if (callback || ++joinCalls > 4
+            || node.arguments.length > 1
+            || (node.arguments.length === 1 && !stringLiteral(node.arguments[0], 0, 4))) {
+            unsupported('join is disallowed in callbacks and takes at most one short string literal separator (0..4 chars), max 4 calls');
+          }
+        }
+        if (method === 'indexOf') {
+          if (node.arguments.length < 1 || node.arguments.length > 2
+            || !stringLiteral(node.arguments[0], 1, 64)
+            || (node.arguments.length === 2 && !intLiteral(node.arguments[1], 0, 100000))) {
+            unsupported('indexOf requires a short string literal and optional non-negative integer offset');
+          }
+        }
         if (method === 'getScreenshot' && ++screenshots > 2) unsupported('at most two screenshots per program');
         if (!observations.has(method) && !collection.has(method) && method !== 'inspect') writes++;
         if (!collection.has(method) && method !== 'inspect') observed.push(method);

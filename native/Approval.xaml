@@ -433,8 +433,6 @@
                BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Background"
                     Value="{DynamicResource Accent}"/>
-            <Setter Property="BorderBrush" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Foreground"
                     Value="{DynamicResource Reverse}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
@@ -473,8 +471,6 @@
             <Setter Property="Width" Value="26"/>
             <Setter Property="Height" Value="26"/>
             <Setter Property="Padding" Value="0"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
 
             <Style.Triggers>
@@ -523,7 +519,6 @@
             <Setter Property="Height" Value="24"/>
             <Setter Property="Padding" Value="6,0"/>
             <Setter Property="FontSize" Value="11.5"/>
-            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="{DynamicResource Alert}"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -635,6 +630,14 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Foreground"
                     Value="{DynamicResource SubtleMuted}"/>
+        </Style>
+
+        <Style x:Key="Caption"
+               TargetType="{x:Type TextBlock}">
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="17"/>
         </Style>
 
     </Border.Resources>
@@ -1077,7 +1080,6 @@
                                 DockPanel.Dock="Right"
                                 Style="{StaticResource PrimaryButtonStyle}"
                                 MinWidth="70"
-                                Padding="16,0"
                                 Content="允许"
                                 VerticalAlignment="Center"/>
 
@@ -1085,7 +1087,6 @@
                                 DockPanel.Dock="Right"
                                 Style="{StaticResource RejectButtonStyle}"
                                 MinWidth="60"
-                                Padding="14,0"
                                 Margin="0,0,8,0"
                                 Content="拒绝"
                                 VerticalAlignment="Center"/>
@@ -1101,8 +1102,6 @@
 
                             <CheckBox x:Name="Remember"
                                       Visibility="Collapsed"
-                                      Padding="0"
-                                      FontSize="12.5"
                                       Foreground="{DynamicResource Muted}"
                                       Content="记住对此应用的选择"
                                       IsChecked="True"
@@ -1146,6 +1145,57 @@
                 </StackPanel>
             </Border>
         </Grid>
+
+        <!-- Compact corner approval (shown when Antigravity host is minimized) -->
+        <StackPanel x:Name="CompactRequest"
+                    Visibility="Collapsed">
+
+            <Grid x:Name="MiniHeader"
+                  Background="Transparent"
+                  Margin="14,12,14,12">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+
+                <TextBlock x:Name="MiniTitle"
+                           Grid.Row="0"
+                           Text="Computer Use 授权请求"
+                           FontSize="13.5"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TitleInk}"
+                           TextWrapping="Wrap"
+                           LineHeight="19"
+                           MaxHeight="57"
+                           TextTrimming="CharacterEllipsis"/>
+
+                <DockPanel Grid.Row="1"
+                           Margin="0,10,0,0"
+                           LastChildFill="False">
+
+                    <Button x:Name="MiniAllow"
+                            DockPanel.Dock="Right"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            MinWidth="68"
+                            Height="28"
+                            Padding="14,0"
+                            FontSize="12.5"
+                            Content="授权"
+                            VerticalAlignment="Center"/>
+
+                    <Button x:Name="MiniDeny"
+                            DockPanel.Dock="Right"
+                            Style="{StaticResource RejectButtonStyle}"
+                            MinWidth="58"
+                            Height="28"
+                            Padding="12,0"
+                            Margin="0,0,8,0"
+                            FontSize="12.5"
+                            Content="取消"
+                            VerticalAlignment="Center"/>
+                </DockPanel>
+            </Grid>
+        </StackPanel>
 
         <!-- Authorized floating status -->
         <StackPanel x:Name="Status"

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { validateProgram } from '../src/program-policy.mjs';
-import { boundedResult } from '../src/result.mjs';
+import { boundedResult, compactAccessibilityText } from '../src/result.mjs';
 import { decodeChoice, GrantPeriod } from '../src/approval.mjs';
 
 test('only the initial app prompt can select a grant duration', () => {
@@ -179,4 +179,111 @@ test('rejects program mechanisms outside the approved CUA subset', () => {
     'var old = await window.getScreenshot()', 'await w.toggleMouse("left", "down")',
   ]) assert.throws(() => check(code, new Set(['w'])), /Unsupported/, code);
   assert.throws(() => validateProgram({ code: 'inspect(1)', description: 'a', sandbox_permissions: 'require_escalated' }), /Use code/);
+});
+
+test('permits bounded read-only string filtering helpers and blocks unsafe variants', () => {
+  const ok = check(
+    'var t = await w.getAccessibilityTree({ maxElements: 500, maxDepth: 10 });'
+    + 'inspect(t.split("\\n", 300).filter(s => s.includes("Group") && s.indexOf("Invoke") >= 0).slice(0, 12).join("\\n").trim());',
+    new Set(['w']),
+  );
+  assert.equal(ok.writes, 0);
+  assert.deepEqual(ok.observed, ['getAccessibilityTree']);
+
+  for (const bad of [
+    'inspect("a\\nb".split(/\\n/, 10))',
+    'inspect("a\\nb".split("\\n"))',
+    'var sep = "\\n"; inspect("a\\nb".split(sep, 10))',
+    'inspect("a\\nb".split("", 10))',
+    'inspect("a\\nb".split("12345", 10))',
+    'inspect("a\\nb".split("\\n", 0))',
+    'inspect("a\\nb".split("\\n", 2001))',
+    'inspect(["a b"].map(s => s.split(" ", 5)))',
+    'inspect([["a","b"]].map(a => a.join(",")))',
+    'inspect("a".split("\\n", 10).join("12345"))',
+    'var sep = ","; inspect(["a","b"].join(sep))',
+    'inspect(" a ".trim("x"))',
+    'inspect("abc".indexOf(""))',
+    'inspect("abc".indexOf("a", -1))',
+    'var k = "a"; inspect("abc".indexOf(k))',
+    'inspect("a".split("a", 5).join("aa").split("a", 5).join("aa").split("a", 5).join("aa").split("a", 5).join("aa").split("a", 5))',
+  ]) {
+    assert.throws(() => check(bad, new Set(['w'])), /Unsupported/, bad);
+  }
+});
+
+test('compactA11y trims oversized read-only Document values while preserving structure and safety', () => {
+  const exact240 = 'a'.repeat(240);
+  const doc240 = `  - [42/1/2] Document focused valueWritable=false "Page" = ${JSON.stringify(exact240)} automationId="RootWebArea" patterns=["ScrollItem"]`;
+  assert.equal(compactAccessibilityText(doc240), doc240);
+
+  const trickyBody = `首行\\"引号\\"与反斜杠\\\\测试` + '🎵'.repeat(240) + '尾部';
+  const docOver = `  - [42/1/2] Document focused valueWritable=false selectionWritable=true "Title = \\"fake\\"" = ${JSON.stringify(trickyBody)} automationId="RootWebArea" selection=unavailable patterns=["ScrollItem", "Value"]`;
+  const editLine = `  - [42/1/3] Edit valueWritable=true "Search" = ${JSON.stringify('x'.repeat(500))} patterns=["Value"]`;
+  const textLine = `  - [42/1/4] Text selectionWritable=true "Desc" = ${JSON.stringify('y'.repeat(500))} patterns=["Text"]`;
+  const brokenLine = `  - [42/1/5] Document valueWritable=false "Broken" = "unterminated ${'z'.repeat(400)}`;
+  const badIdLine = `  - [42//1] Document valueWritable=false "BadId" = ${JSON.stringify('q'.repeat(400))}`;
+  const conflictLine = `  - [42/1/6] Document valueWritable=false valueWritable=true "Conflict" = ${JSON.stringify('w'.repeat(400))}`;
+  const tree = [docOver, editLine, textLine, brokenLine, badIdLine, conflictLine].join('\n');
+
+  // Default boundedResult (without compactA11y) leaves text untouched
+  const rawRes = boundedResult({ content: [{ type: 'text', text: tree }] });
+  assert.equal(rawRes.content[0].text, tree);
+
+  // With compactA11y: only well-formed oversized read-only Document value is compacted
+  const compactRes = boundedResult({ content: [{ type: 'text', text: tree }] }, { compactA11y: true });
+  const outLines = compactRes.content[0].text.split('\n');
+  assert.equal(outLines.length, 6);
+  assert.match(outLines[0], /^  - \[42\/1\/2\] Document focused valueWritable=false selectionWritable=true "Title = \\"fake\\"" = ".*\.\.\. \[truncated \d+ chars\]" automationId="RootWebArea" selection=unavailable patterns=\["ScrollItem", "Value"\]$/);
+  // Ensure no broken surrogate pairs
+  assert.equal(outLines[0].includes('\uFFFD'), false);
+  // Edit, Text, broken, badId, and conflicting valueWritable lines are byte-for-byte unchanged
+  assert.equal(outLines[1], editLine);
+  assert.equal(outLines[2], textLine);
+  assert.equal(outLines[3], brokenLine);
+  assert.equal(outLines[4], badIdLine);
+  assert.equal(outLines[5], conflictLine);
+
+  // Total 16000 char budget still enforced after compaction
+  const huge = boundedResult({ content: [{ type: 'text', text: docOver + '\n' + '界'.repeat(19000) }] }, { compactA11y: true });
+  assert.equal(huge.content[0].text.length, 16000);
+  assert.match(huge.content[1].text, /limit/);
+});
+
+test('server diagnostics settles panelMs on both normal and cancelled paths without double-counting', () => {
+  const source = readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  assert.match(source, /'panelMs'/);
+  const start = source.indexOf('function phase(op, next)');
+  const end = source.indexOf('const diagnosticsFile =', start);
+  assert.ok(start >= 0 && end > start);
+
+  let now = 1000;
+  const logged = [];
+  const ctx = {
+    performance: { now: () => now },
+    log(event, fields) { logged.push({ event, fields }); },
+  };
+  runInNewContext(source.slice(start, end), ctx);
+
+  // Simulated cancellation mid-ensureStatusPanel: timing() settles panelMs before finally runs
+  const op = { started: 1000, tick: 1000, phase: 'approvalMs', panelStart: 1050, ms: { policyMs: 2, approvalMs: 50, panelMs: 0, upstreamMs: 0 } };
+  now = 1200;
+  ctx.timing(op);
+  // Late finally call after cancellation must not double-count
+  now = 1250;
+  ctx.settlePanelTiming(op);
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].event, 'program-timing');
+  assert.deepEqual({ ...logged[0].fields }, { policyMs: 2, approvalMs: 250, panelMs: 150, upstreamMs: 0 });
+});
+
+test('server defers cua_reset reply until cleanupRun settles and emits CLEANUP_STATUS', () => {
+  const source = readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+  assert.match(source, /pendingResetReply = frame;\s*rotate\('user reset'\);\s*return;/u);
+  assert.match(source, /CLEANUP_STATUS=ok/);
+  assert.match(source, /CLEANUP_STATUS=failed/);
+  const spawnIdx = source.indexOf('const child = spawn(');
+  const closeIdx = source.indexOf("child.once('close'", spawnIdx);
+  assert.ok(spawnIdx > 0 && closeIdx > spawnIdx);
+  assert.equal(/^\s*await\s+/mu.test(source.slice(spawnIdx, closeIdx)), false);
 });

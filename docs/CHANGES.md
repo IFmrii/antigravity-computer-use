@@ -1,5 +1,12 @@
 # 修改清单
 
+## 1.4.0
+
+- **原生 WPF 授权窗口智能贴靠与极简角标模式**：在 `native/Approval.cs` / `native/Approval.xaml` 中接入 Windows UI Automation 定位 Antigravity 宿主真实输入框并动态适配宽度、多行高度与跨屏 DPI，通过 Win32 Owner 绑定自然跟随宿主窗口；宿主最小化或不可见时无缝切换为右下角 320 DIP 极简授权卡片（`CompactRequest`），强制披露程序能力标签或授权期限，对未识别权限点击「查看原文」后重新触发 2 秒二次锁定；内置状态悬浮卡零碰撞避让引擎，确保多屏高 DPI 下绝不遮挡「撤销权限」按钮。
+- **低 Token 辅助功能树过滤与只读文档压缩**：`src/program-policy.mjs` 放行严格受限的 `split(sep, limit)`、`join(sep)`、`trim()`、`indexOf(needle[, pos])` 只读过滤方法；`src/result.mjs` 新增 `compactAccessibilityText` 自动压缩超长只读 `Document` 节点值（保留完整结构与 Unicode 代理对安全）；同步升级 `skills/antigravity-computer-use/SKILL.md` 与 `cua_get_api_reference` 默认 `summary` 的高效操作指引。
+- **任务收尾清理闭环与状态确认**：`src/server.mjs` 将 `cua_reset` 响应延后至 `cleanupRun` 清理本地运行时截图与缓存完成后返回，输出 `CLEANUP_STATUS=ok|failed` 及 `local-state-cleaned` 诊断日志；Skill 明确任务结束后统一调用 `cua_reset` 清理并禁止手动删 `.state` / `.cache`。
+- **预览背压、性能与构建加固**：`src/preview.mjs` 与 `native/Preview.cs` 增加 8 MiB 队列背压、延迟 UI 创建与严格资源释放；`src/server.mjs` 优化帧切片、新增 `panelMs` 耗时与参考缓存上限；`scripts/Build.ps1` 增加防重解析点检查、`/optimize+` 与 `native/win-x64` 双路径 SHA-256 同步校验；`scripts/Build-Approval.ps1` 隔离测试输出目录；`native/Registration.cs` 支持从 1.2.0 / 1.3.0 原版 Skill 平滑备份升级；扩充 `tests/ApprovalTests.cs` 与 `tests/policy.test.mjs`。
+
 ## 1.3.0
 
 - **授权通道选择与原生 MCP Elicitation 支持**：新增 MCP 原生 `elicitation/create` 表单授权协议及 `AG_CUA_APPROVAL_MODE`（`wpf` / `auto` / `elicitation`）控制；Windows 默认启用稳定的原生 WPF 弹窗，避免客户端上报 `capabilities.elicitation` 却未展示表单导致的无弹窗拒绝。`auto` 模式下仅在严格 JSON-RPC `-32601` 错误且无 `result` 时自动回退至本机 WPF，用户拒绝、取消、超时或畸形响应均严格 fail-closed，绝不二次弹窗。

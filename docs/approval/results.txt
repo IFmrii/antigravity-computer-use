@@ -13,4 +13,7 @@ PASS input-small bounds and render at 370x400 scale 1.5
 PASS long bounds and render at 370x420 scale 1
 PASS app-long bounds and render at 400x450 scale 1
 PASS active bounds and render at 420x147 scale 1.5
+PASS compact-locked bounds and render at 320x83 scale 1.5
+PASS compact-program bounds and render at 320x83 scale 1.5
+PASS compact-light bounds and render at 320x83 scale 1.5
 PASS exact source, legacy, countdown, default denial, stop and bidi checks

@@ -31,41 +31,136 @@ export function traceFor(tree) {
   return commands;
 }
 
+const MAX_PREVIEW_QUEUE_BYTES = 8 * 1024 * 1024;
+
 export function openPreview(helper, bin, onStop) {
   const exe = resolve(helper, '../cua-preview.exe');
   if (!existsSync(exe)) return;
   const display = process.env.AG_CUA_PREVIEW === '1';
   const child = spawn(exe, [], {windowsHide:false, stdio:['pipe','ignore','ignore']});
-  const write = line => { if (child.stdin.writable) child.stdin.write(line + '\n'); };
-  child.stdin.on('error',()=>{});
-  child.on('error',error=>{
+  let closed = false;
+  let pendingBytes = 0;
+  let pumping = false;
+  let releaseWait;
+  let current;
+  const queue = [];
+
+  const write = line => {
+    if (closed || !child.stdin.writable) return Promise.resolve();
+    if (child.stdin.write(line + '\n')) return Promise.resolve();
+    return new Promise(resolveDrain => {
+      const done = () => {
+        if (releaseWait === done) releaseWait = undefined;
+        child.stdin.off('drain', done);
+        child.stdin.off('close', done);
+        child.stdin.off('error', done);
+        resolveDrain();
+      };
+      releaseWait = done;
+      child.stdin.once('drain', done);
+      child.stdin.once('close', done);
+      child.stdin.once('error', done);
+    });
+  };
+
+  const enqueueClear = () => {
+    queue.push({ kind: 'clear' });
+    void pump();
+  };
+
+  async function pump() {
+    if (pumping || closed) return;
+    pumping = true;
+    try {
+      while (!closed && queue.length > 0) {
+        const job = queue.shift();
+        if (job.kind === 'clear') {
+          current = undefined;
+          await write('clear');
+          continue;
+        }
+        try {
+          if (job.declared.includes(current)) { current = undefined; await write('clear'); }
+          if (!job.matched && (job.hasImages || job.trace.some(x => x.image))) {
+            current = undefined;
+            await write('clear');
+            continue;
+          }
+          for (const step of job.trace) {
+            if (closed) break;
+            if (step.image) {
+              const png = job.frame.mimeType === 'image/webp'
+                ? (await createRequire(bin)('sharp')(Buffer.from(job.frame.data, 'base64')).png().toBuffer()).toString('base64')
+                : job.frame.data;
+              if (closed) break;
+              current = step.target;
+              await write('image ' + png);
+            } else if (step.target === current) {
+              await write(step.line);
+            }
+          }
+        } catch {
+          current = undefined;
+          await write('clear');
+        } finally {
+          pendingBytes = Math.max(0, pendingBytes - job.estBytes);
+          job.frame = undefined;
+        }
+      }
+    } finally {
+      pumping = false;
+      if (!closed && queue.length > 0) void pump();
+    }
+  }
+
+  const shutdown = () => {
+    closed = true;
+    current = undefined;
+    queue.length = 0;
+    pendingBytes = 0;
+    releaseWait?.();
+  };
+
+  child.stdin.on('error', shutdown);
+  child.on('error', error => {
+    shutdown();
     process.stderr.write(JSON.stringify({ time: new Date().toISOString(), event: 'preview-unavailable', code: error.code ?? 'SPAWN_FAILED' }) + '\n');
   });
-  child.once('exit',code=>{ if (code === 11) onStop(); });
-  let serial = Promise.resolve();
-  let current;
+  child.once('exit', code => { shutdown(); if (code === 11) onStop(); });
+
   return {
-    close() { child.stdin.end(); },
-    clear() { serial = serial.then(()=>{ current = undefined; write('clear'); }); },
+    close() { shutdown(); child.stdin.end(); },
+    clear() { if (!closed) enqueueClear(); },
     update(program, result) {
-      if (!display) return;
-      serial = serial.then(async () => {
-        if (program.declared.includes(current)) { current = undefined; write('clear'); }
-        const frames = result.content.filter(x=>x.type==='image');
-        const trace = program.trace;
-        const matched = frames.length === 1 && trace.filter(x=>x.image).length === 1;
-        if (!matched && (frames.length || trace.some(x=>x.image))) { current = undefined; write('clear'); return; }
-        for (const step of trace) {
-          if (step.image) {
-            const frame = frames[0];
-            const png = frame.mimeType === 'image/webp'
-              ? (await createRequire(bin)('sharp')(Buffer.from(frame.data,'base64')).png().toBuffer()).toString('base64')
-              : frame.data;
-            current = step.target;
-            write('image ' + png);
-          } else if (step.target === current) write(step.line);
+      if (!display || closed) return;
+      let imageCount = 0;
+      let firstImage;
+      for (const block of result.content) {
+        if (block.type === 'image') {
+          imageCount++;
+          if (!firstImage) firstImage = block;
         }
-      }).catch(()=>{ current = undefined; write('clear'); });
+      }
+      const trace = program.trace;
+      const traceImageCount = trace.filter(x => x.image).length;
+      const matched = imageCount === 1 && traceImageCount === 1;
+      const frame = matched ? { data: firstImage.data, mimeType: firstImage.mimeType } : undefined;
+      const estBytes = frame ? frame.data.length : 0;
+      if (estBytes > 0 && pendingBytes + estBytes > MAX_PREVIEW_QUEUE_BYTES) {
+        enqueueClear();
+        return;
+      }
+      pendingBytes += estBytes;
+      queue.push({
+        kind: 'update',
+        declared: program.declared,
+        trace,
+        matched,
+        hasImages: imageCount > 0,
+        frame,
+        estBytes,
+      });
+      void pump();
     },
   };
 }

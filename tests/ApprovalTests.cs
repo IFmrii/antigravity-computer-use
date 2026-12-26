@@ -27,10 +27,14 @@ internal static class ApprovalTests
         height=(int)Math.Ceiling(root.ActualHeight);
         bool request=ui.Get<Grid>("Request").Visibility==
             Visibility.Visible;
+        bool compactReq=ui.Get<StackPanel>("CompactRequest").Visibility==
+            Visibility.Visible;
 
         var ids=new System.Collections.Generic.List<string>(
             request ?
             "Allow Deny Stop Close Scope Title Clock Theme Summary Header Footer Body Risk Skill Question Permissions Toggle Notice Subtitle Dot".Split(' ') :
+            compactReq ?
+            "MiniTitle MiniAllow MiniDeny".Split(' ') :
             "Remaining Tags Presses Revoke".Split(' '));
 
         if(request)
@@ -188,7 +192,8 @@ internal static class ApprovalTests
                     .Children[0]).IsChecked=false;
 
             Assert(u.Commit(10,2500)==expected &&
-                !u.Get<Button>("Allow").IsEnabled,
+                !u.Get<Button>("Allow").IsEnabled &&
+                !u.Get<Button>("MiniAllow").IsEnabled,
                 "commit "+expected);
 
             Assert(u.View.BorderBrush.ToString()==
@@ -241,6 +246,224 @@ internal static class ApprovalTests
         Assert(!allow.IsEnabled,"expired");
         Assert(Approval.Decide(10,0)==1 && Approval.Decide(10,1999)==1 && Approval.Decide(10,2000)==10 &&
             Approval.Decide(10,54999)==10 && Approval.Decide(10,55000)==1 && Approval.Decide(11,0)==11 && Approval.Decide(1,3000)==1,"decision boundaries");
+
+        // Compact corner mode tests (when Antigravity host is minimized)
+        var miniProg=new Approval("program-v2",Json("读取记事本窗口结构",code));
+        miniProg.Theme(false);
+        miniProg.SetCompact(true);
+        Assert(miniProg.Compact &&
+            miniProg.Get<Grid>("Request").Visibility==Visibility.Collapsed &&
+            miniProg.Get<StackPanel>("CompactRequest").Visibility==Visibility.Visible,"compact visibility");
+        Assert(miniProg.Get<TextBlock>("MiniTitle").Text.Contains("[读界面/查窗口]"),"program capabilities disclosed in mini title");
+        Assert(!miniProg.Get<Button>("MiniAllow").IsEnabled,"compact early lock");
+        Render(miniProg,"compact-locked",320,240,1.5,1000);
+        miniProg.UpdateClock(2000);
+        Assert(miniProg.Get<Button>("MiniAllow").IsEnabled &&
+            (string)miniProg.Get<Button>("MiniAllow").Content=="授权","compact unlocked label");
+        Render(miniProg,"compact-program",320,240,1.5,3500);
+        Assert(miniProg.Commit(10,3500)==10,"compact program commit");
+
+        // ProgramUntrustedSummary: high-risk methods (screenshot + click) always disclosed in MiniTitle regardless of summary
+        var riskyProg=new Approval("program-v2",new JavaScriptSerializer().Serialize(new {
+            description="仅看一眼标题",
+            code="await w.getScreenshot(); await w.click(10,10);",
+            writes=1,
+            methods=new[]{"getScreenshot","click"},
+            grants=new string[0]
+        }));
+        riskyProg.SetCompact(true);
+        Assert(riskyProg.Get<TextBlock>("MiniTitle").Text.Contains("[截屏/键鼠操作]"),"risky methods cannot be hidden by summary");
+
+        // ExistingScopeTitles: both app and input permissions show consistent scope suffixes
+        var timedInput=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {
+            prompt=Approval.InputPrompt+"\n\nOnce allowed, the agent can send keystrokes and move or click the mouse, which may interrupt what you are doing. This permission applies only to this session and expires when you close the session or restart DeepSeek Harness.",
+            scope="timed"
+        }));
+        timedInput.SetCompact(true);
+        Assert(timedInput.Get<TextBlock>("MiniTitle").Text.Contains("沿用倒计时"),"timed input suffix");
+        var onceApp=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {prompt=prompt,scope="once"}));
+        onceApp.SetCompact(true);
+        Assert(onceApp.Get<TextBlock>("MiniTitle").Text.Contains("仅本次"),"once app suffix");
+
+        // Compact mode preserves application-v2 default timed choice (13) and never escalates to session (10)
+        var miniApp=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {prompt=prompt,scope="new"}));
+        miniApp.Theme(true);
+        miniApp.SetCompact(true);
+        miniApp.UpdateClock(2500);
+        Assert(miniApp.Get<TextBlock>("MiniTitle").Text.Contains("15 分钟"),"compact timed title");
+        Render(miniApp,"compact-light",320,240,1.5,2500);
+        // Switch back to full attached mode and verify checkbox & duration state preserved
+        miniApp.SetCompact(false);
+        Assert(!miniApp.Compact &&
+            miniApp.Get<Grid>("Request").Visibility==Visibility.Visible &&
+            miniApp.Get<StackPanel>("CompactRequest").Visibility==Visibility.Collapsed &&
+            miniApp.Choice()==13 && miniApp.Ready,"compact to attached round-trip");
+        miniApp.SetCompact(true);
+        Assert(miniApp.Commit(10,3000)==13 && !miniApp.Get<Button>("MiniAllow").IsEnabled,"compact app preserves timed choice 13");
+
+        // CompactSessionTitle: selecting Session updates MiniTitle and commits 10
+        var miniSession=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {prompt=prompt,scope="new"}));
+        miniSession.Get<RadioButton>("Session").IsChecked=true;
+        miniSession.SetCompact(true);
+        miniSession.UpdateClock(2500);
+        Assert(miniSession.Get<TextBlock>("MiniTitle").Text.Contains("当前会话"),"compact session title");
+        Assert(miniSession.Commit(10,2500)==10,"compact session commit 10");
+
+        // CompactOnceTitle: unchecking Remember updates MiniTitle and commits 12
+        var miniOnce=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {prompt=prompt,scope="new"}));
+        miniOnce.Get<CheckBox>("Remember").IsChecked=false;
+        miniOnce.SetCompact(true);
+        miniOnce.UpdateClock(2500);
+        Assert(miniOnce.Get<TextBlock>("MiniTitle").Text.Contains("仅本次"),"compact once title");
+        Assert(miniOnce.Commit(10,2500)==12,"compact once commit 12");
+
+        // CompactUncheckedPermission: unchecking required permission disables MiniAllow
+        var miniUnchecked=new Approval("application-v2",new JavaScriptSerializer().Serialize(new {prompt=prompt,scope="new"}));
+        miniUnchecked.SetCompact(true);
+        miniUnchecked.UpdateClock(2500);
+        Assert(miniUnchecked.Get<Button>("MiniAllow").IsEnabled,"compact mini allow enabled initially");
+        ((CheckBox)miniUnchecked.Get<StackPanel>("Permissions").Children[0]).IsChecked=false;
+        Assert(!miniUnchecked.Get<Button>("MiniAllow").IsEnabled,"compact unchecked disables MiniAllow");
+
+        // CompactUnknownPermission & UnknownDoubleClick: MiniAllow expands full card and enforces a fresh 2000ms lock before Allow unlocks
+        var miniUnknown=new Approval("application",Approval.AppPrompt+"UnknownTest?\n\nCustom unrecognized permission scope.");
+        miniUnknown.SetCompact(true);
+        miniUnknown.UpdateClock(2500);
+        Assert(miniUnknown.Get<TextBlock>("MiniTitle").Text.Contains("核对原文"),"compact unknown title");
+        Assert((string)miniUnknown.Get<Button>("MiniAllow").Content=="查看原文" &&
+            miniUnknown.Get<Button>("MiniAllow").IsEnabled,"compact unknown label");
+        miniUnknown.Get<Button>("MiniAllow").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(!miniUnknown.Ended && !miniUnknown.Compact &&
+            miniUnknown.Get<TextBox>("Original").Visibility==Visibility.Visible &&
+            miniUnknown.Get<Grid>("Request").Visibility==Visibility.Visible,"compact unknown expands to original");
+        // Immediate second click / commit after expanding must be blocked for 2000ms
+        Assert(!miniUnknown.Get<Button>("Allow").IsEnabled,"unknown double-click locked immediately");
+        miniUnknown.UpdateClock(4499);
+        Assert(!miniUnknown.Get<Button>("Allow").IsEnabled,"unknown locked at +1999ms");
+        miniUnknown.UpdateClock(4500);
+        Assert(miniUnknown.Get<Button>("Allow").IsEnabled,"unknown unlocked at +2000ms");
+        // Verify Commit itself enforces the fresh original-review lock even before UI unlock
+        var miniUnknownEarly=new Approval("application",Approval.AppPrompt+"UnknownEarly?\n\nCustom unrecognized scope.");
+        miniUnknownEarly.SetCompact(true);
+        miniUnknownEarly.UpdateClock(3000);
+        miniUnknownEarly.Get<Button>("MiniAllow").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(miniUnknownEarly.Commit(10,3100)==1,"commit rejects immediate double click after expanding original");
+
+        // Pure placement tests: input-bar width adaptation, multiline growth, minimized corner mode, status avoidance, multi-monitor & DPI
+        var work100=new Approval.Box { L=0, T=0, R=1920, B=1040 };
+        var openHost=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=false, Cloaked=false,
+            WindowRect=new Approval.Box { L=100, T=60, R=1600, B=980 },
+            ClientRect=new Approval.Box { L=100, T=60, R=1600, B=980 },
+            HasAnchor=true,
+            AnchorRect=new Approval.Box { L=500, T=880, R=1268, B=962 } // 768px composer
+        };
+        var pWide=Approval.ComputePlacement(false,openHost,work100,1.0,1.0,768,360);
+        Assert(!pWide.IsCompact && Math.Abs(pWide.CardLogicalWidth-768)<1,"follows 768 composer width");
+        Assert(pWide.CardX==500 && pWide.CardY==880-8-360,"aligned above composer");
+
+        // Narrower composer (460px) and multiline taller composer (T moves up to 800)
+        openHost.AnchorRect=new Approval.Box { L=640, T=800, R=1100, B=962 };
+        var pNarrow=Approval.ComputePlacement(false,openHost,work100,1.0,1.0,460,360);
+        Assert(!pNarrow.IsCompact && Math.Abs(pNarrow.CardLogicalWidth-460)<1,"adapts to 460 composer width");
+        Assert(pNarrow.CardX==640 && pNarrow.CardY==800-8-360,"tracks taller composer upward");
+
+        // Very narrow composer (280px) clamped to readable min 370px and centered on composer
+        openHost.AnchorRect=new Approval.Box { L=700, T=880, R=980, B=960 };
+        var pMin=Approval.ComputePlacement(false,openHost,work100,1.0,1.0,370,340);
+        Assert(!pMin.IsCompact && Math.Abs(pMin.CardLogicalWidth-370)<1,"clamps very narrow composer to min 370");
+        Assert(pMin.CardX==655,"centered on narrow composer");
+
+        // Minimized host -> compact corner at bottom-right of work area (not bottom-center)
+        var minHost=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false
+        };
+        var pMini=Approval.ComputePlacement(false,minHost,work100,1.0,1.0,320,104);
+        Assert(pMini.IsCompact && Math.Abs(pMini.CardLogicalWidth-320)<1,"minimized switches to compact 320");
+        Assert(pMini.CardX==1920-320-16 && pMini.CardY==1040-16-104,"minimized placed bottom-right corner");
+
+        // CompactStatusCollision: when active status window is visible at bottom-right, compact stacks >=12 DIP above it
+        var minWithStatus=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false,
+            HasStatusWindow=true,
+            StatusRect=new Approval.Box { L=1484, T=904, R=1904, B=1024 }
+        };
+        var pAvoid=Approval.ComputePlacement(false,minWithStatus,work100,1.0,1.0,320,104);
+        Assert(pAvoid.IsCompact && pAvoid.CardY+104<=minWithStatus.StatusRect.T-12,"compact avoids status window");
+        var pAvoidFull=Approval.ComputePlacement(false,minWithStatus,work100,1.0,1.0,420,380,true);
+        Assert(!pAvoidFull.IsCompact && pAvoidFull.CardY+380<=minWithStatus.StatusRect.T-12,"expanded unknown avoids status window");
+
+        // StatusMovedToTop: when user drags status window to top-right (T=60 or T=100), approval places cleanly without overlap
+        foreach(int topY in new[]{60,100})
+        {
+            var topStatus=new Approval.HostSnapshot {
+                Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false,
+                HasStatusWindow=true,
+                StatusRect=new Approval.Box { L=1484, T=topY, R=1904, B=topY+120 }
+            };
+            var pTopMini=Approval.ComputePlacement(false,topStatus,work100,1.0,1.0,320,104);
+            var miniBox=new Approval.Box { L=pTopMini.CardX, T=pTopMini.CardY, R=pTopMini.CardX+320, B=pTopMini.CardY+104 };
+            Assert(!Approval.BoxesOverlap(miniBox,topStatus.StatusRect,12,12),"status moved to top "+topY+" compact no overlap");
+
+            var pTopFull=Approval.ComputePlacement(false,topStatus,work100,1.0,1.0,420,380,true);
+            var fullBox=new Approval.Box { L=pTopFull.CardX, T=pTopFull.CardY, R=pTopFull.CardX+420, B=pTopFull.CardY+380 };
+            Assert(!Approval.BoxesOverlap(fullBox,topStatus.StatusRect,12,12),"status moved to top "+topY+" full no overlap");
+        }
+
+        // StatusMovedToLeft: when status window is on top-left, compact keeps default bottom-right corner
+        var leftStatus=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false,
+            HasStatusWindow=true,
+            StatusRect=new Approval.Box { L=16, T=16, R=436, B=136 }
+        };
+        var pLeft=Approval.ComputePlacement(false,leftStatus,work100,1.0,1.0,320,104);
+        Assert(pLeft.CardX==1920-320-16 && pLeft.CardY==1040-16-104,"status on left keeps bottom-right corner");
+
+        // StatusNoCandidate150Dpi: tight 1280x648 work area at 150% DPI shrinks full card into safe band with zero overlap
+        var work150Tight=new Approval.Box { L=0, T=0, R=1280, B=648 };
+        var tightStatus=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false,
+            HasStatusWindow=true,
+            StatusRect=new Approval.Box { L=584, T=374, R=1298, B=672 }
+        };
+        var pTight=Approval.ComputePlacement(false,tightStatus,work150Tight,1.5,1.5,630,570,true);
+        Assert(pTight.CollisionFree,"tight 150% DPI shrinks into collision-free band");
+        int shrunkPxW=(int)Math.Round(pTight.CardLogicalWidth*1.5,MidpointRounding.AwayFromZero);
+        int shrunkPxH=(int)Math.Round(Math.Min(570,pTight.MaxCardLogicalHeight*1.5),MidpointRounding.AwayFromZero);
+        var tightCardBox=new Approval.Box { L=pTight.CardX, T=pTight.CardY, R=pTight.CardX+shrunkPxW, B=pTight.CardY+shrunkPxH };
+        Assert(!Approval.BoxesOverlap(tightCardBox,tightStatus.StatusRect,18,18),"tight 150% DPI final rect has >=18px clearance");
+        // Second pass with shrunk physical dimensions must NOT rebound back to default 420 DIP (630px)
+        var pTightPass2=Approval.ComputePlacement(false,tightStatus,work150Tight,1.5,1.5,shrunkPxW,shrunkPxH,true);
+        Assert(pTightPass2.CollisionFree &&
+            pTightPass2.CardLogicalWidth<=pTight.CardLogicalWidth+0.5 &&
+            pTightPass2.MaxCardLogicalWidth<=pTight.MaxCardLogicalWidth+0.5,"tight 150% DPI second pass does not rebound width");
+        var tightPass2Box=new Approval.Box { L=pTightPass2.CardX, T=pTightPass2.CardY, R=pTightPass2.CardX+shrunkPxW, B=pTightPass2.CardY+shrunkPxH };
+        Assert(!Approval.BoxesOverlap(tightPass2Box,tightStatus.StatusRect,18,18),"tight 150% DPI second pass stays collision-free");
+        // Verify impossible screen (status fills entire work area) reports CollisionFree=false
+        var impossibleStatus=new Approval.HostSnapshot {
+            Handle=new IntPtr(101), Exists=true, Visible=true, Minimized=true, Cloaked=false,
+            HasStatusWindow=true,
+            StatusRect=new Approval.Box { L=0, T=0, R=1280, B=648 }
+        };
+        var pImpossible=Approval.ComputePlacement(false,impossibleStatus,work150Tight,1.5,1.5,630,570,true);
+        Assert(!pImpossible.CollisionFree,"impossible overlap signals CollisionFree=false");
+
+        // HighDpiMultilineAnchor: 200% DPI (scale 2.0) with 600px tall multiline composer stays valid & aligned
+        var work200=new Approval.Box { L=0, T=0, R=3840, B=2080 };
+        var hostClient200=new Approval.Box { L=200, T=120, R=3200, B=1960 };
+        var tallAnchor200=new Approval.Box { L=1000, T=1320, R=2536, B=1920 }; // 1536x600 physical px = 768x300 DIP
+        Assert(Approval.IsValidAnchorBox(tallAnchor200,hostClient200,2.0),"200% DPI 600px tall anchor valid");
+        var openHost200=new Approval.HostSnapshot {
+            Handle=new IntPtr(102), Exists=true, Visible=true, Minimized=false, Cloaked=false,
+            WindowRect=hostClient200, ClientRect=hostClient200, HasAnchor=true, AnchorRect=tallAnchor200
+        };
+        var p200=Approval.ComputePlacement(false,openHost200,work200,2.0,2.0,1536,680);
+        Assert(!p200.IsCompact && Math.Abs(p200.CardLogicalWidth-768)<1 && p200.CardY==1320-16-680,"200% DPI multiline aligned");
+
+        // Negative secondary monitor at 150% DPI
+        var workNeg=new Approval.Box { L=-2880, T=0, R=0, B=1560 };
+        var pNegMini=Approval.ComputePlacement(false,minHost,workNeg,1.5,1.5,480,156);
+        Assert(pNegMini.IsCompact && pNegMini.CardX==0-480-24 && pNegMini.CardY==1560-24-156,"negative monitor 150% DPI corner");
         bool refused=false;
         try {new Approval("program-v2",Json("reject\u202e","inspect(1)"));} catch(InvalidDataException) {refused=true;}
         Assert(refused,"unsafe text");

@@ -1,4 +1,4 @@
-param([switch]$UsePreparedRuntime)
+param([switch]$UsePreparedRuntime, [switch]$KeepStaging)
 . (Join-Path $PSScriptRoot 'Common.ps1')
 $cache = Join-Path $Project '.cache'
 $runtime = Join-Path $cache 'runtime'
@@ -49,16 +49,79 @@ if ((Get-FileHash -LiteralPath (Join-Path $runtime 'package-lock.json')).Hash -n
     throw 'Runtime lock does not match the release lock.'
 }
 
+function Assert-NoReparsePoint([string]$TargetPath, [switch]$Recurse) {
+    $cur = $TargetPath
+    while ($cur -and ($cur.Length -ge $Project.Length)) {
+        if (Test-Path -LiteralPath $cur) {
+            if (((Get-Item -LiteralPath $cur -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing reparse point path: $cur"
+            }
+        }
+        $parent = Split-Path -Parent $cur
+        if (-not $parent -or $parent -eq $cur) { break }
+        $cur = $parent
+    }
+    if ($Recurse -and (Test-Path -LiteralPath $TargetPath)) {
+        foreach ($sub in (Get-ChildItem -LiteralPath $TargetPath -Recurse -Force)) {
+            if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Refusing reparse point inside directory: $($sub.FullName)"
+            }
+        }
+    }
+}
+
+$prodNative = Join-Path $Project 'native\win-x64'
+Assert-NoReparsePoint $nativeOut -Recurse
+Assert-NoReparsePoint $prodNative -Recurse
+
 $src = Join-Path $Project 'native\upstream\windows\entry\CuaWindows.csproj'
 & dotnet publish $src -c Release -r win-x64 -o $nativeOut --disable-build-servers -p:RestoreLockedMode=true -p:NuGetAudit=false
 if ($LASTEXITCODE -ne 0) { throw 'Windows native helper build failed.' }
 & (Join-Path $PSScriptRoot 'Build-Approval.ps1') -OutputDirectory $nativeOut
-& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$nativeOut\cua-preview.exe" (Join-Path $Project 'native\Preview.cs')
+& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /optimize+ /target:winexe /codepage:65001 /r:System.Windows.Forms.dll /r:System.Drawing.dll "/out:$nativeOut\cua-preview.exe" (Join-Path $Project 'native\Preview.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Local preview build failed.' }
-& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:exe /platform:x64 /codepage:65001 "/out:$nativeOut\cua-register.exe" (Join-Path $Project 'native\Registration.cs') (Join-Path $Project 'scripts\PackageIntegrity.cs')
+& (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /optimize+ /target:exe /platform:x64 /codepage:65001 "/out:$nativeOut\cua-register.exe" (Join-Path $Project 'native\Registration.cs') (Join-Path $Project 'scripts\PackageIntegrity.cs')
 if ($LASTEXITCODE -ne 0) { throw 'Native installer build failed.' }
+Assert-NoReparsePoint $nativeOut -Recurse
+$strayTest = Join-Path $nativeOut 'approval-tests.exe'
+if (Test-Path -LiteralPath $strayTest) {
+    Remove-Item -LiteralPath $strayTest -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $strayTest) { throw 'Failed to remove approval-tests.exe from native output.' }
+}
 $manifest = Get-Content -LiteralPath (Join-Path $runtime 'node_modules\@deepseek-ai\dsh\package.json') -Raw | ConvertFrom-Json
 if ($manifest.version -ne '0.3.0-rc.3') { throw 'Mismatched DSH build.' }
+
+$null = New-Item -ItemType Directory -Force -Path $prodNative
+Assert-NoReparsePoint $prodNative -Recurse
+$nativeFiles = Get-ChildItem -LiteralPath $nativeOut -Recurse -File -Force
+$expectedRel = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($nf in $nativeFiles) {
+    if ($nf.Name -ieq 'approval-tests.exe') { throw 'Test binary must not exist in native release output.' }
+    $rel = $nf.FullName.Substring($nativeOut.Length + 1)
+    $null = $expectedRel.Add($rel)
+    $dest = Join-Path $prodNative $rel
+    $destDir = Split-Path -Parent $dest
+    if (-not (Test-Path -LiteralPath $destDir)) { $null = New-Item -ItemType Directory -Force -Path $destDir }
+    Copy-Item -LiteralPath $nf.FullName -Destination $dest -Force -ErrorAction Stop
+}
+foreach ($pf in (Get-ChildItem -LiteralPath $prodNative -Recurse -File -Force)) {
+    $rel = $pf.FullName.Substring($prodNative.Length + 1)
+    if (-not $expectedRel.Contains($rel)) {
+        Remove-Item -LiteralPath $pf.FullName -Force -ErrorAction Stop
+    }
+}
+$prodFiles = Get-ChildItem -LiteralPath $prodNative -Recurse -File -Force
+if ($prodFiles.Count -ne $nativeFiles.Count) {
+    throw "Dual-path native count mismatch: prod=$($prodFiles.Count) cache=$($nativeFiles.Count)"
+}
+foreach ($nf in $nativeFiles) {
+    $rel = $nf.FullName.Substring($nativeOut.Length + 1)
+    $dest = Join-Path $prodNative $rel
+    if (-not (Test-Path -LiteralPath $dest)) { throw "Dual-path native missing file: $rel" }
+    $h1 = (Get-FileHash -LiteralPath $nf.FullName -Algorithm SHA256).Hash
+    $h2 = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+    if ($h1 -ne $h2) { throw "Dual-path native SHA-256 mismatch: $rel" }
+}
 
 $stage = Join-Path $cache ('package-' + [Guid]::NewGuid().ToString('N'))
 $release = Join-Path $stage $Key
@@ -100,7 +163,7 @@ Copy-Item -LiteralPath $locked -Destination (Join-Path $release 'runtime\package
 
 $dist = Join-Path $Project 'dist'
 $null = New-Item -ItemType Directory -Force $dist
-$target = Join-Path $dist 'antigravity-computer-use-1.3.0-win-x64.zip'
+$target = Join-Path $dist 'antigravity-computer-use-1.4.0-win-x64.zip'
 $tempZip = Join-Path $stage 'release.zip'
 & tar.exe -a -cf $tempZip -C $stage $Key
 if ($LASTEXITCODE -ne 0) { throw 'Failed to archive release.' }
@@ -108,4 +171,12 @@ Move-Item -LiteralPath $tempZip -Destination $target -Force
 $checksum = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText("$target.sha256", "$checksum  $([IO.Path]::GetFileName($target))`n", $Utf8)
 Write-Host "Package: $target"
-Write-Host "Staging directory: $release"
+if ($KeepStaging) {
+    Write-Host "Staging directory: $release"
+} else {
+    try {
+        Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Stop
+    } catch {
+        Write-Warning "Failed to clean staging directory ${stage}: $($_.Exception.Message)"
+    }
+}

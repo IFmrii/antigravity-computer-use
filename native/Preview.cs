@@ -10,9 +10,11 @@ internal sealed class Preview : Form
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     protected override bool ShowWithoutActivation { get { return true; } }
-    private readonly PictureBox picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
+    private PictureBox picture;
+    private readonly ContextMenuStrip menu = new ContextMenuStrip();
     private readonly NotifyIcon tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Computer Use | 双击停止本次连接" };
     private Point? previous;
+    private bool uiBuilt;
     private bool quitting;
     private int status;
     private Preview()
@@ -20,13 +22,8 @@ internal sealed class Preview : Form
         Text = "Computer Use  最近一次截图与请求坐标";
         ClientSize = new Size(640, 420);
         BackColor = Color.FromArgb(18, 22, 29);
-        var stop = new Button { Text = "停止本次连接", BackColor = Color.White, Dock = DockStyle.Bottom, Height = 36 };
-        stop.Click += delegate { End(11); };
-        Controls.Add(picture);
-        Controls.Add(stop);
         tray.DoubleClick += delegate { End(11); };
-        var menu = new ContextMenuStrip();
-        menu.Items.Add("查看最近一次截图", null, delegate { if (picture.Image != null) Show(); });
+        menu.Items.Add("查看最近一次截图", null, delegate { if (picture != null && picture.Image != null) Show(); });
         menu.Items.Add("停止本次连接", null, delegate { End(11); });
         tray.ContextMenuStrip = menu;
         tray.Visible = true;
@@ -34,10 +31,29 @@ internal sealed class Preview : Form
             if (!quitting && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
         };
     }
+    private void EnsureUi()
+    {
+        if (uiBuilt) return;
+        uiBuilt = true;
+        picture = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom };
+        var stop = new Button { Text = "停止本次连接", BackColor = Color.White, Dock = DockStyle.Bottom, Height = 36 };
+        stop.Click += delegate { End(11); };
+        Controls.Add(picture);
+        Controls.Add(stop);
+    }
+    private void DisposeImage()
+    {
+        if (picture == null) return;
+        var old = picture.Image;
+        picture.Image = null;
+        if (old != null) old.Dispose();
+        previous = null;
+    }
     private void End(int code)
     {
         quitting = true;
         status = code;
+        DisposeImage();
         tray.Visible = false;
         Close();
         Application.ExitThread();
@@ -46,17 +62,15 @@ internal sealed class Preview : Form
     {
         if (line == "clear" || line.StartsWith("image "))
         {
-            var old = picture.Image;
-            picture.Image = null;
-            if (old != null) old.Dispose();
-            previous = null;
+            DisposeImage();
             if (line == "clear") { Hide(); return; }
+            EnsureUi();
             using (var source = new MemoryStream(Convert.FromBase64String(line.Substring(6))))
             using (var frame = Image.FromStream(source)) picture.Image = new Bitmap(frame);
             Show();
             return;
         }
-        if (picture.Image == null) return;
+        if (picture == null || picture.Image == null) return;
         var parts = line.Split(' ');
         if (parts.Length != 3) return;
         var x = int.Parse(parts[1]);
@@ -97,7 +111,9 @@ internal sealed class Preview : Form
                 }
             });
             Application.Run();
+            form.DisposeImage();
             form.tray.Dispose();
+            form.menu.Dispose();
             return form.status;
         }
     }

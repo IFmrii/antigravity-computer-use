@@ -3,7 +3,7 @@
 > **专为 Google Antigravity 打造的本地 Windows 桌面控制 MCP 插件与 Skill**——基于 DeepSeek Harness (`dsh-v0.3.0-rc.3`) 深度移植与安全加固，开箱即用、零云端依赖、原生 WPF 审批弹窗全程护航。
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?logo=windows)
-![Version](https://img.shields.io/badge/Version-1.3.0-2EA043)
+![Version](https://img.shields.io/badge/Version-1.4.0-2EA043)
 ![Protocol](https://img.shields.io/badge/Protocol-MCP%20stdio%20%2B%20Antigravity%20Skill-6F42C1)
 ![Upstream](https://img.shields.io/badge/Upstream-DeepSeek%20Harness%20v0.3.0--rc.3-0969DA)
 ![License](https://img.shields.io/badge/License-MIT-blue)
@@ -16,7 +16,7 @@
 
 - **完全本地运行，免账号零密钥**：发行包内已捆绑官方校验的 Node.js 24.24.0、锁定版 DSH CLI、重新编译的 Windows Native Helper 及独立的原生 WPF 审批/状态浮窗程序；**无需安装或启动 DeepSeek Harness 客户端，无需登录 DeepSeek 账号，无需填写任何 DeepSeek API Key**。
 - **人机共治的双通道安全审批**：每一段模型请求执行的脚本都会经过 AST 语法白名单校验；Windows 默认采用独立原生 WPF 审批弹窗（亦支持通过 `AG_CUA_APPROVAL_MODE` 按需切换 `auto` / MCP 原生 `elicitation` 表单），清晰展示模型自述、调用详情、必要权限勾选清单、风险提示与授权时效。
-- **极致低 Token 消耗设计**：内建精简版 `SKILL.md`（仅约 2 KB），并改造 `cua_get_api_reference` 支持**按需分段查询**（默认返回轻量摘要 `summary`，按需再请求 `discovery` / `accessibility` / `screenshot` / `input` / `policy` / `full`），优先引导模型使用后台 UI Automation 而非频繁截屏。
+- **极致低 Token 消耗设计**：内建高效版 `SKILL.md`，支持在 `cua_run_code` 内用安全受限的 `split`/`join`/`trim`/`indexOf` 过滤辅助功能树，并自动压缩超长只读 `Document` 节点正文；改造 `cua_get_api_reference` 按需分段查询，优先引导模型使用后台 UI Automation，任务结束后通过 `cua_reset` 同步清理本地运行时截图与缓存。
 - **低完整性自修复与脱敏可观测性**：安装与自检内置与系统语言无关的 NTFS 完整性级别检查与仅限 Medium 的免提权修复；服务端新增白名单脱敏诊断日志 `.state/diagnostics.jsonl` 与原生程序异常退出码区分，方便排查问题且不泄露代码或屏幕内容。
 - **随时可中断、可撤销、可急停**：支持 2 秒防误触锁定、55 秒自动拒绝、15 分钟限时或单次授权、空闲自动收起的权限状态浮窗、连按三次 `Esc` 撤销权限、一键「紧急停止」与系统托盘中止连接。
 
@@ -24,7 +24,7 @@
 
 ## 🖥️ 原生 Windows 授权界面一览
 
-1.3.0 采用完全独立的原生 WPF 窗口（无浏览器内核、无在线字体/CDN 依赖），支持深色/浅色主题一键切换、可折叠风险提示与调用详情、权限时效选择以及自动隐藏的悬浮状态卡：
+1.4.0 采用完全独立的原生 WPF 窗口（无浏览器内核、无在线字体/CDN 依赖），**支持自动贴靠 Antigravity 真实输入框与自适应宽度/多屏 DPI，宿主最小化时自动切换右下角极简授权卡片并智能避让状态悬浮卡**；同时保留深色/浅色主题一键切换、可折叠风险提示与调用详情、权限时效选择以及自动隐藏的悬浮状态卡：
 
 <table>
   <tr>
@@ -54,7 +54,7 @@
   <b>已授权悬浮状态卡（带倒计时、空闲自动收起、点击撤销或聚焦连按三次 Esc 立即撤销）</b>
 </p>
 
-更多界面状态预览：[系统键鼠审批](docs/approval/input.png) · [风险提示](docs/approval/risk.png) · [仅本次授权](docs/approval/once.png) · [允许反馈](docs/approval/allowed.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
+更多界面状态预览：[极简角标授权](docs/approval/compact-program.png) · [极简浅色模式](docs/approval/compact-light.png) · [极简防误触锁定](docs/approval/compact-locked.png) · [系统键鼠审批](docs/approval/input.png) · [风险提示](docs/approval/risk.png) · [仅本次授权](docs/approval/once.png) · [允许反馈](docs/approval/allowed.png) · [拒绝反馈](docs/approval/denied.png) · [2秒防误触锁定](docs/approval/locked.png) · [取消勾选禁行](docs/approval/unchecked.png)
 
 ---
 
@@ -66,7 +66,7 @@
 | --- | --- | --- |
 | `cua_get_api_reference` | 获取 CUA 接口规范与本地安全约束 | 默认返回极简 `summary`，支持按 `section` 参数按需读取 `discovery` / `accessibility` / `screenshot` / `input` / `policy` / `full`，显著节省上下文 Token |
 | `cua_run_code` | 在受限沙箱中执行经过本地审批的桌面操作脚本 | 保留跨调用的 `var` 应用/窗口句柄；支持顶层 `await` 与 `inspect()`；单次严格限制 3500 字符、18 条语句、22 次调用、最多 2 张截图 |
-| `cua_reset` | 重置当前程序执行环境 | 立即清空保留变量、预览与上游应用/键鼠授权，并干净地重建底层会话 |
+| `cua_reset` | 重置当前程序执行环境 | 立即清空保留变量、预览与上游应用/键鼠授权，同步删除本地运行时截图与缓存目录并返回清理状态确认（`CLEANUP_STATUS`），干净地重建底层会话 |
 
 ---
 
@@ -80,11 +80,11 @@
 ### 方式一：一键脚本安装（推荐，开箱即用）
 
 1. 前往本仓库的 **[Releases](../../releases)** 页面，下载最新版离线发行包：
-   - `antigravity-computer-use-1.3.0-win-x64.zip`
-   - `antigravity-computer-use-1.3.0-win-x64.zip.sha256`（可选，推荐校验）
+   - `antigravity-computer-use-1.4.0-win-x64.zip`
+   - `antigravity-computer-use-1.4.0-win-x64.zip.sha256`（可选，推荐校验）
 2. （推荐）在 PowerShell 中核对压缩包 SHA256 哈希：
    ```powershell
-   Get-FileHash .\antigravity-computer-use-1.3.0-win-x64.zip -Algorithm SHA256
+   Get-FileHash .\antigravity-computer-use-1.4.0-win-x64.zip -Algorithm SHA256
    ```
 3. 将 ZIP **完整解压**到一个较短且可写的本地目录（例如 `D:\Tools\antigravity-computer-use`）。请保留整个目录，不要在压缩包预览中直接运行，安装后请勿移动该目录。
 4. 选择安装范围（**二选一**）：

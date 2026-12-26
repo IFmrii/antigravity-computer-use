@@ -13,7 +13,7 @@ if "%~1"=="" if not defined AG_CUA_QUIET pause
 exit /b 0
 
 :restore
-set "ARCHIVE=%~dp0dist\antigravity-computer-use-1.3.0-win-x64.zip"
+set "ARCHIVE=%~dp0dist\antigravity-computer-use-1.4.0-win-x64.zip"
 if not exist "%ARCHIVE%.sha256" goto incomplete
 if not exist "%ARCHIVE%" goto incomplete
 if exist "%~dp0runtime" goto incomplete

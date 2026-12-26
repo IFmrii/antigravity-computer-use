@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.Windows.Media.Animation;
 using System.Windows.Interop;
 using System.Runtime.InteropServices;
@@ -56,6 +57,13 @@ internal sealed class Approval
     const double SidebarWidth = 230;
     const double WideHostThreshold = 900;
     const double MorphStartHeight = 98;
+    const double CompactCardWidth = 320;
+    const double ComposerGap = 8;
+    const double CornerMargin = 16;
+    const double MinAttachedCardWidth = 370;
+    const double MaxAttachedCardWidth = 860;
+    const string ApprovalWindowTitle = "Computer Use · 本机授权";
+    const string StatusWindowTitle = "Computer Use · 授权状态";
 
     internal readonly Border View;
     internal int Outcome { get; private set; }
@@ -95,7 +103,22 @@ internal sealed class Approval
     DispatcherTimer closeTimer;
 
     bool active;
+    bool compact;
+    bool expandedForOriginal;
     bool selectable;
+    bool unknownPermission;
+    bool knownInputPermission;
+    string targetAppName;
+    string programSummary;
+    string programCapabilities;
+    long originalShownAt = -1;
+    uint cachedHostPid;
+    long lastStatusScanMs = -10000;
+    IntPtr cachedStatusMonitor;
+    bool cachedHasStatus;
+    Box cachedStatusRect;
+    static readonly uint SelfPid = (uint)Process.GetCurrentProcess().Id;
+    static readonly string SelfProcessName = Process.GetCurrentProcess().ProcessName;
     bool light;
     bool ended;
     bool moved;
@@ -106,20 +129,33 @@ internal sealed class Approval
     bool pulseRunning;
     bool riskTracking;
     bool originalClip;
+    bool modeApplied;
 
     int esc;
     int lastSecond = -1;
+    int lastStatusMask = -1;
+    long lastActiveRemain = -1;
     int motionVersion;
     int riskVersion;
+    int anchorTick;
+    int anchorVersion;
+    volatile bool anchorBusy;
 
     long lastPress;
     long deadline;
+    long lastElapsed;
 
     string scope;
     string hint;
     string context;
 
     IntPtr host;
+    IntPtr cachedAnchorHost;
+    AutomationElement cachedComposer;
+    bool hasCachedAnchor;
+    Box cachedAnchorRect;
+    readonly object anchorLock = new object();
+    HwndSource hwndSource;
 
     SizeToContent savedSizeToContent;
     double savedWindowHeight;
@@ -294,33 +330,29 @@ internal sealed class Approval
                 throw new InvalidDataException();
             }
 
-            Get<Button>("Toggle").Click += delegate
-            {
-                ToggleDetails();
-            };
+            Get<Button>("Toggle").Click += delegate { ToggleDetails(); };
+            Get<Button>("Risk").Click += delegate { ToggleRisk(); };
+            BindFinish("Deny", 1);
+            BindFinish("Close", 1);
+            BindFinish("Stop", 11);
+            BindFinish("Allow", 10);
+            BindFinish("MiniDeny", 1);
 
-            Get<Button>("Risk").Click += delegate
+            Get<Button>("MiniAllow").Click += delegate
             {
-                ToggleRisk();
-            };
-
-            Get<Button>("Deny").Click += delegate
-            {
-                Finish(1);
-            };
-
-            Get<Button>("Close").Click += delegate
-            {
-                Finish(1);
-            };
-
-            Get<Button>("Stop").Click += delegate
-            {
-                Finish(11);
-            };
-
-            Get<Button>("Allow").Click += delegate
-            {
+                if (unknownPermission && compact)
+                {
+                    expandedForOriginal = true;
+                    originalShownAt = clock.IsRunning ? clock.ElapsedMilliseconds : lastElapsed;
+                    SetCompact(false);
+                    if (window != null && window.IsLoaded)
+                    {
+                        Get<Button>("Deny").Focus();
+                        window.UpdateLayout();
+                        Place(CaptureHostSnapshot(), true);
+                    }
+                    return;
+                }
                 Finish(10);
             };
 
@@ -359,6 +391,10 @@ internal sealed class Approval
         timer.Tick += delegate
         {
             UpdateClock(clock.ElapsedMilliseconds);
+            if (!active && !ended && !exiting)
+            {
+                SyncHostAndPlacement();
+            }
         };
 
         UpdateClock(0);
@@ -404,12 +440,54 @@ internal sealed class Approval
             Visibility.Visible;
     }
 
+    void BindFinish(string name, int code)
+    {
+        Get<Button>(name).Click += delegate { Finish(code); };
+    }
+
     void Label(string name, string value)
     {
         Get<TextBlock>(name).Text = value;
     }
 
     // Theme resources
+
+    static readonly string[] ThemeKeys = (
+        "Paper Ink TitleInk Muted SubtleMuted " +
+        "SkillInk HelperInk Subtle IconBg Line " +
+        "HeaderLine FooterLine Foot Alert Accent " +
+        "Selected Warm RiskNoteInk Green Reverse " +
+        "Secondary SecondaryBorder SecondaryHover " +
+        "SecondaryHoverBorder SecondaryInk CheckBg " +
+        "CheckBorder CheckHoverBorder ScrollThumb " +
+        "ScrollThumbHover"
+    ).Split(' ');
+
+    static readonly string[] LightPalette = (
+        "#FFFFFF #18181B #09090B #52525B #62626B " +
+        "#65656E #52525B #F5F5F7 #F0F0F3 #D4D4D8 " +
+        "#E4E4E7 #E4E4E7 #FAFAFB #B42339 #18181B " +
+        "#E4E4E7 #925000 #844600 #047857 #FFFFFF " +
+        "#F4F4F5 #D4D4D8 #E8E8EC #A1A1AA #27272A " +
+        "#FFFFFF #A1A1AA #52525B #30000000 #52000000"
+    ).Split(' ');
+
+    static readonly string[] DarkPalette = (
+        "#141416 #ECECEF #F4F4F5 #A1A1AA #71717A " +
+        "#6E6E73 #9A9AA2 #18181B #1D1D21 #14FFFFFF " +
+        "#12FFFFFF #0DFFFFFF #04FFFFFF #F47282 #F4F4F5 " +
+        "#2A2A30 #E5A94C #D6B889 #34D399 #09090B " +
+        "#1E1E22 #323238 #27272C #45454D #E4E4E7 " +
+        "#18181B #3F3F46 #71717A #1AFFFFFF #2EFFFFFF"
+    ).Split(' ');
+
+    static Geometry FrozenGeometry(string data)
+    {
+        var geo = Geometry.Parse(data);
+        if (geo.CanFreeze)
+            geo.Freeze();
+        return geo;
+    }
 
     internal void Theme(bool day)
     {
@@ -418,38 +496,10 @@ internal sealed class Approval
 
         light = day;
 
-        string[] keys = (
-            "Paper Ink TitleInk Muted SubtleMuted " +
-            "SkillInk HelperInk Subtle IconBg Line " +
-            "HeaderLine FooterLine Foot Alert Accent " +
-            "Selected Warm RiskNoteInk Green Reverse " +
-            "Secondary SecondaryBorder SecondaryHover " +
-            "SecondaryHoverBorder SecondaryInk CheckBg " +
-            "CheckBorder CheckHoverBorder ScrollThumb " +
-            "ScrollThumbHover"
-        ).Split(' ');
+        string[] palette = day ? LightPalette : DarkPalette;
 
-        string[] palette = (day
-            ? (
-                "#FFFFFF #18181B #09090B #52525B #62626B " +
-                "#65656E #52525B #F5F5F7 #F0F0F3 #D4D4D8 " +
-                "#E4E4E7 #E4E4E7 #FAFAFB #B42339 #18181B " +
-                "#E4E4E7 #925000 #844600 #047857 #FFFFFF " +
-                "#F4F4F5 #D4D4D8 #E8E8EC #A1A1AA #27272A " +
-                "#FFFFFF #A1A1AA #52525B #30000000 #52000000"
-            )
-            : (
-                "#141416 #ECECEF #F4F4F5 #A1A1AA #71717A " +
-                "#6E6E73 #9A9AA2 #18181B #1D1D21 #14FFFFFF " +
-                "#12FFFFFF #0DFFFFFF #04FFFFFF #F47282 #F4F4F5 " +
-                "#2A2A30 #E5A94C #D6B889 #34D399 #09090B " +
-                "#1E1E22 #323238 #27272C #45454D #E4E4E7 " +
-                "#18181B #3F3F46 #71717A #1AFFFFFF #2EFFFFFF"
-            )
-        ).Split(' ');
-
-        for (int i = 0; i < keys.Length; i++)
-            View.Resources[keys[i]] = ColorOf(palette[i]);
+        for (int i = 0; i < ThemeKeys.Length; i++)
+            View.Resources[ThemeKeys[i]] = ColorOf(palette[i]);
 
         View.SetResourceReference(
             Border.BackgroundProperty,
@@ -458,7 +508,7 @@ internal sealed class Approval
         Paint(active ? 11 : ended ? Outcome : 0);
 
         Get<System.Windows.Shapes.Path>("Symbol").Data =
-            Geometry.Parse(day
+            FrozenGeometry(day
                 ? "M21,12.79 A9,9 0 1 1 11.21,3 " +
                   "A7,7 0 0 0 21,12.79 Z"
                 : "M12,8 A4,4 0 1 1 11.99,8 " +
@@ -555,7 +605,7 @@ internal sealed class Approval
     {
         return new System.Windows.Shapes.Path
         {
-            Data = Geometry.Parse(geometry),
+            Data = FrozenGeometry(geometry),
             Fill = fill,
             Stroke = stroke,
             StrokeThickness = thickness,
@@ -644,6 +694,7 @@ internal sealed class Approval
                 ParseColor("#343B46"),
                 ParseColor("#151920"),
                 90);
+            surface.Freeze();
 
             canvas.Children.Add(
                 IconRectangle(
@@ -696,6 +747,7 @@ internal sealed class Approval
                 ParseColor("#A4DD32"),
                 ParseColor("#65A800"),
                 90);
+            green.Freeze();
 
             canvas.Children.Add(
                 IconPath(
@@ -798,6 +850,7 @@ internal sealed class Approval
             ParseColor("#619FF4"),
             ParseColor("#356DCE"),
             90);
+        blue.Freeze();
 
         canvas.Children.Add(
             IconRectangle(
@@ -970,7 +1023,7 @@ internal sealed class Approval
         return translate;
     }
 
-    void ResetStagger()
+    void SetStagger(double opacity, double offsetY)
     {
         foreach (string name in StaggerNames)
         {
@@ -980,25 +1033,14 @@ internal sealed class Approval
             item.BeginAnimation(UIElement.OpacityProperty, null);
             translate.BeginAnimation(TranslateTransform.YProperty, null);
 
-            item.Opacity = 1;
-            translate.Y = 0;
+            item.Opacity = opacity;
+            translate.Y = offsetY;
         }
     }
 
-    void PrepareStagger()
-    {
-        foreach (string name in StaggerNames)
-        {
-            var item = Get<FrameworkElement>(name);
-            var translate = Translation(item);
+    void ResetStagger() { SetStagger(1, 0); }
 
-            item.BeginAnimation(UIElement.OpacityProperty, null);
-            translate.BeginAnimation(TranslateTransform.YProperty, null);
-
-            item.Opacity = 0;
-            translate.Y = 8;
-        }
-    }
+    void PrepareStagger() { SetStagger(0, 8); }
 
     void AnimateStaggerIn(int version)
     {
@@ -1110,10 +1152,11 @@ internal sealed class Approval
 
     bool activeDismissing;
 
-    void PlayActiveEnter()
+    void PlaySlideFadeEnter(double fromY, int durationMs, bool requireActive)
     {
-        if (!active || window == null || outerRing == null || ended || exiting ||
-            activeDismissing || !SystemParameters.ClientAreaAnimation)
+        if ((requireActive && (!active || activeDismissing)) ||
+            window == null || outerRing == null || ended || exiting ||
+            !SystemParameters.ClientAreaAnimation)
         {
             if (window != null) window.Opacity = 1;
             return;
@@ -1122,22 +1165,19 @@ internal sealed class Approval
         int version = ++motionVersion;
         Window target = window;
 
-        TranslateTransform translate = new TranslateTransform(0, 8);
+        var translate = new TranslateTransform(0, fromY);
         outerRing.RenderTransform = translate;
 
         target.BeginAnimation(UIElement.OpacityProperty, null);
         target.Opacity = 0;
 
-        DoubleAnimationUsingKeyFrames rise =
-            DoubleMotion(8, 0, 0, 200, EaseOutExpo());
-
-        DoubleAnimationUsingKeyFrames fade =
-            DoubleMotion(0, 1, 0, 200, EaseOutExpo());
+        var rise = DoubleMotion(fromY, 0, 0, durationMs, EaseOutExpo());
+        var fade = DoubleMotion(0, 1, 0, durationMs, EaseOutExpo());
 
         fade.Completed += delegate
         {
             if (version != motionVersion || ended || exiting ||
-                activeDismissing || window != target)
+                (requireActive && activeDismissing) || window != target)
             {
                 return;
             }
@@ -1152,6 +1192,8 @@ internal sealed class Approval
         translate.BeginAnimation(TranslateTransform.YProperty, rise);
         target.BeginAnimation(UIElement.OpacityProperty, fade);
     }
+
+    void PlayActiveEnter() { PlaySlideFadeEnter(8, 200, true); }
 
     void DismissActiveQuietly()
     {
@@ -1639,7 +1681,7 @@ internal sealed class Approval
             expand ? "收起调用详情" : "查看调用详情");
 
         Get<System.Windows.Shapes.Path>("Arrow").Data =
-            Geometry.Parse(
+            FrozenGeometry(
                 expand
                     ? "M0,3 L4,7 8,3"
                     : "M1,1 L5,5 1,9");
@@ -1751,6 +1793,165 @@ internal sealed class Approval
         }
     }
 
+    static string Shorten(string text, int maxLen)
+    {
+        if (String.IsNullOrEmpty(text))
+            return "";
+
+        string flat = text.Replace("\r", " ").Replace("\n", " ").Trim();
+
+        while (flat.Contains("  "))
+            flat = flat.Replace("  ", " ");
+
+        if (flat.Length <= maxLen)
+            return flat;
+
+        return flat.Substring(0, Math.Max(1, maxLen - 1)) + "…";
+    }
+
+    internal bool Compact
+    {
+        get { return compact; }
+    }
+
+    internal void SetCompact(bool enabled)
+    {
+        if (active)
+            return;
+
+        if (compact == enabled && modeApplied)
+            return;
+
+        bool wasLoaded = window != null && window.IsLoaded;
+
+        if (wasLoaded)
+        {
+            if (entering)
+                CompleteEnter();
+
+            StopRiskTracking();
+            StopPulse();
+        }
+
+        compact = enabled;
+        moved = false;
+
+        if (compact)
+        {
+            Hide("Request");
+            ShowPart("CompactRequest");
+        }
+        else
+        {
+            Hide("CompactRequest");
+            ShowPart("Request");
+        }
+
+        if (window != null)
+        {
+            window.Height = Double.NaN;
+            window.SizeToContent = SizeToContent.Height;
+
+            window.ResizeMode = compact
+                ? ResizeMode.NoResize
+                : ResizeMode.CanResize;
+
+            var chrome = WindowChrome.GetWindowChrome(window);
+            if (chrome != null)
+            {
+                chrome.ResizeBorderThickness = compact
+                    ? new Thickness(0)
+                    : new Thickness(
+                        ShadowL + 4,
+                        ShadowT + 4,
+                        ShadowR + 4,
+                        ShadowB + 4);
+            }
+        }
+
+        modeApplied = true;
+        Refresh();
+        UpdateAllowLabels(lastElapsed);
+    }
+
+    string ScopeSuffix()
+    {
+        if (selectable)
+        {
+            int c = Choice();
+            return c == 12 ? "（仅本次）" : c == 10 ? "（当前会话）" : "（15 分钟）";
+        }
+        if (scope == "once")
+            return "（仅本次）";
+        if (scope == "timed")
+            return "（沿用倒计时）";
+        if (scope == "session")
+            return "（当前会话）";
+        return "";
+    }
+
+    bool OriginalReviewLocked(long ms)
+    {
+        return originalShownAt >= 0 && (ms - originalShownAt) < LockMs;
+    }
+
+    void RefreshMiniTitle()
+    {
+        if (active)
+            return;
+
+        if (unknownPermission)
+        {
+            Label("MiniTitle", "未识别权限请求（需核对原文）");
+            return;
+        }
+
+        if (knownInputPermission)
+        {
+            Label("MiniTitle", "允许系统键鼠控制" + ScopeSuffix());
+            return;
+        }
+
+        if (!String.IsNullOrEmpty(targetAppName))
+        {
+            Label("MiniTitle", "允许操作 " + Shorten(targetAppName, 24) + ScopeSuffix());
+            return;
+        }
+
+        string cap = String.IsNullOrEmpty(programCapabilities) ? "桌面操作" : programCapabilities;
+        string miniSummary = Shorten(programSummary, 28);
+        Label(
+            "MiniTitle",
+            String.IsNullOrEmpty(miniSummary)
+                ? "授权[" + cap + "]"
+                : "授权[" + cap + "]：" + miniSummary);
+    }
+
+    void UpdateAllowLabels(long ms)
+    {
+        if (active)
+            return;
+
+        long baseRemain = Math.Max(0, LockMs - ms);
+        long origRemain = originalShownAt >= 0 ? Math.Max(0, LockMs - Math.Max(0, ms - originalShownAt)) : 0;
+        long allowRemain = Math.Max(baseRemain, origRemain);
+
+        Get<Button>("Allow").Content = allowRemain <= 0
+            ? "允许"
+            : "核对 " + ((allowRemain + 999) / 1000) + "s";
+
+        if (unknownPermission)
+        {
+            Get<Button>("MiniAllow").Content = "查看原文";
+        }
+        else
+        {
+            Get<Button>("MiniAllow").Content = baseRemain <= 0
+                ? "授权"
+                : "核对 " + ((baseRemain + 999) / 1000) + "s";
+        }
+    }
+
     void Refresh()
     {
         Label(
@@ -1763,12 +1964,18 @@ internal sealed class Approval
             TextBlock.ForegroundProperty,
             Ready ? "Muted" : "Alert");
 
-        Get<Button>("Allow").IsEnabled =
+        bool baseReady =
             !ended &&
             Ready &&
             Choice() != 1 &&
-            lastSecond > 0 &&
-            lastSecond <= 53;
+            lastElapsed >= LockMs &&
+            lastElapsed < LifetimeMs;
+
+        bool canAllow = baseReady && !OriginalReviewLocked(lastElapsed);
+
+        Get<Button>("Allow").IsEnabled = canAllow;
+        Get<Button>("MiniAllow").IsEnabled = unknownPermission ? !ended : baseReady;
+        RefreshMiniTitle();
     }
 
     void ProgramContent(ProgramReview review)
@@ -1777,12 +1984,16 @@ internal sealed class Approval
         Label("Scope", "仅本次");
 
         Summary("模型自述", review.description);
+        programSummary = review.description;
 
         string methods = String.Join(" ", review.methods);
+        var caps = new System.Collections.Generic.List<string>();
 
-        bool read = Regex.IsMatch(
+        bool hasShot = Array.IndexOf(review.methods, "getScreenshot") >= 0;
+        bool hasUiRead = Regex.IsMatch(
             methods,
-            @"\b(getAccessibilityTree|getScreenshot|listActions|getActionSchema)\b");
+            @"\b(getAccessibilityTree|listActions|getActionSchema)\b");
+        bool read = hasShot || hasUiRead;
 
         bool input = Regex.IsMatch(
             methods,
@@ -1792,11 +2003,31 @@ internal sealed class Approval
             methods,
             @"\b(launch|activate|show)\b");
 
+        bool queryWin = Regex.IsMatch(
+            methods,
+            @"\b(getApp|getWindow|getWindows|listApps|findApps|getState|getCapabilities)\b");
+
+        if (hasShot)
+            caps.Add("截屏");
+        if (hasUiRead)
+            caps.Add("读界面");
+
+        if (input)
+            caps.Add("键鼠操作");
+
+        if (change)
+            caps.Add("控窗口");
+        else if (queryWin)
+            caps.Add("查窗口");
+
+        programCapabilities = caps.Count > 0 ? String.Join("/", caps.ToArray()) : "其他操作";
+        RefreshMiniTitle();
+
         if (read)
         {
             Row(
                 "读取界面内容",
-                Array.IndexOf(review.methods, "getScreenshot") >= 0
+                hasShot
                     ? "获取目标窗口截图，结果可能传给模型"
                     : "读取控件结构或可用操作，结果可能传给模型");
         }
@@ -1814,9 +2045,7 @@ internal sealed class Approval
                 "管理本地窗口",
                 "启动、显示或切换目标应用");
         }
-        else if (Regex.IsMatch(
-            methods,
-            @"\b(getApp|getWindow|getWindows|listApps|findApps|getState)\b"))
+        else if (queryWin)
         {
             Row(
                 "访问应用与窗口",
@@ -1897,6 +2126,9 @@ internal sealed class Approval
             if (target.Length <= 40)
                 Label("Title", target);
 
+            targetAppName = target;
+            RefreshMiniTitle();
+
             SetApplicationIcon(target);
 
             Row(
@@ -1919,6 +2151,9 @@ internal sealed class Approval
                 "系统输入",
                 "直接控制本机键盘和鼠标");
 
+            knownInputPermission = true;
+            RefreshMiniTitle();
+
             Row(
                 "模拟键鼠操作",
                 "可能改变焦点，打断你当前的输入");
@@ -1930,6 +2165,9 @@ internal sealed class Approval
             Summary(
                 "其他权限",
                 "请核对下方请求原文");
+
+            unknownPermission = true;
+            RefreshMiniTitle();
 
             Row(
                 "接受原文所列权限",
@@ -1995,6 +2233,7 @@ internal sealed class Approval
 
             hint =
                 "沿用当前授权期限。每次操作仍需单独确认。";
+            RefreshMiniTitle();
         }
     }
 
@@ -2051,6 +2290,7 @@ internal sealed class Approval
     void UpdateStatus(ProgramReview data)
     {
         scope = data.scope;
+        lastActiveRemain = -1;
 
         Label("Remaining", ScopeText(scope));
 
@@ -2064,8 +2304,15 @@ internal sealed class Approval
                 data.seconds * 1000L;
         }
 
-        var tags = Get<WrapPanel>("Tags");
+        int mask = (data.app ? 1 : 0) | (data.input ? 2 : 0) | (data.other ? 4 : 0);
+        if (mask == 0)
+            throw new InvalidDataException();
 
+        if (mask == lastStatusMask)
+            return;
+
+        lastStatusMask = mask;
+        var tags = Get<WrapPanel>("Tags");
         tags.Children.Clear();
 
         if (data.app)
@@ -2079,9 +2326,6 @@ internal sealed class Approval
 
         if (data.other)
             Tag("其他授权");
-
-        if (tags.Children.Count == 0)
-            throw new InvalidDataException();
     }
 
     void Tag(string text)
@@ -2148,6 +2392,9 @@ internal sealed class Approval
             ? 11
             : Decide(request, ms);
 
+        if (result == 10 && OriginalReviewLocked(ms))
+            result = 1;
+
         if (result == 10)
             result = Ready ? Choice() : 1;
 
@@ -2175,6 +2422,7 @@ internal sealed class Approval
             Paint(result);
 
             Get<Button>("Allow").IsEnabled = false;
+            Get<Button>("MiniAllow").IsEnabled = false;
             Get<ScrollViewer>("Body").IsEnabled = false;
             Get<CheckBox>("Remember").IsEnabled = false;
             Get<Border>("Selector").IsEnabled = false;
@@ -2378,7 +2626,7 @@ internal sealed class Approval
             return;
         }
 
-        if (!CanAnimate)
+        if (compact || !CanAnimate)
         {
             CloseAfterFeedback();
             return;
@@ -2406,12 +2654,16 @@ internal sealed class Approval
                     0,
                     (deadline - ms + 999) / 1000);
 
-                Label(
-                    "Remaining",
-                    String.Format(
-                        "{0:00}:{1:00}",
-                        remain / 60,
-                        remain % 60));
+                if (remain != lastActiveRemain)
+                {
+                    lastActiveRemain = remain;
+                    Label(
+                        "Remaining",
+                        String.Format(
+                            "{0:00}:{1:00}",
+                            remain / 60,
+                            remain % 60));
+                }
 
                 if (remain <= 0)
                     Finish(11);
@@ -2419,6 +2671,8 @@ internal sealed class Approval
 
             return;
         }
+
+        lastElapsed = ms;
 
         if (ms >= LifetimeMs)
         {
@@ -2433,16 +2687,20 @@ internal sealed class Approval
         var seconds = (int)(
             (LifetimeMs - ms + 999) / 1000);
 
-        if (lastSecond == seconds)
+        bool unlockCrossed =
+            ms >= LockMs &&
+            !OriginalReviewLocked(ms) &&
+            !Get<Button>("Allow").IsEnabled &&
+            Ready &&
+            Choice() != 1;
+
+        if (lastSecond == seconds && !unlockCrossed)
             return;
 
         lastSecond = seconds;
 
         Refresh();
-
-        Get<Button>("Allow").Content = ms >= LockMs
-            ? "允许"
-            : "核对 " + ((LockMs - ms + 999) / 1000) + "s";
+        UpdateAllowLabels(ms);
 
         Label("Clock", seconds + "s");
 
@@ -2507,9 +2765,15 @@ internal sealed class Approval
     // Native window placement
 
     [StructLayout(LayoutKind.Sequential)]
-    struct Box
+    internal struct Box
     {
         public int L, T, R, B;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PointStruct
+    {
+        public int X, Y;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -2520,13 +2784,129 @@ internal sealed class Approval
         public int Flags;
     }
 
+    internal struct HostSnapshot
+    {
+        public IntPtr Handle;
+        public bool Exists;
+        public bool Visible;
+        public bool Minimized;
+        public bool Cloaked;
+        public Box WindowRect;
+        public Box ClientRect;
+        public bool HasAnchor;
+        public Box AnchorRect;
+        public bool HasStatusWindow;
+        public Box StatusRect;
+
+        public bool IsAttachedReady
+        {
+            get
+            {
+                return Exists &&
+                    Visible &&
+                    !Minimized &&
+                    !Cloaked &&
+                    ClientRect.R - ClientRect.L >= 200 &&
+                    ClientRect.B - ClientRect.T >= 160;
+            }
+        }
+    }
+
+    internal struct PlacementResult
+    {
+        public bool IsCompact;
+        public bool CollisionFree;
+        public double CardLogicalWidth;
+        public double MinCardLogicalWidth;
+        public double MaxCardLogicalWidth;
+        public double MinCardLogicalHeight;
+        public double MaxCardLogicalHeight;
+        public int CardX;
+        public int CardY;
+    }
+
+    delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+    static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+
+    const int SWP_NOSIZE = 0x0001;
+    const int SWP_NOMOVE = 0x0002;
+    const int SWP_NOZORDER = 0x0004;
+    const int SWP_NOACTIVATE = 0x0010;
+    const int SWP_SHOWWINDOW = 0x0040;
+    const int SWP_NOOWNERZORDER = 0x0200;
+    const int SW_SHOWNOACTIVATE = 4;
+    const int GWL_EXSTYLE = -20;
+    const int WS_EX_TOOLWINDOW = 0x00000080;
+    const int DWMWA_CLOAKED = 14;
+    const int WM_DPICHANGED = 0x02E0;
+    const uint GW_OWNER = 4;
+
     [DllImport("user32.dll")]
     static extern bool GetWindowRect(
         IntPtr h,
         out Box b);
 
     [DllImport("user32.dll")]
+    static extern bool GetClientRect(
+        IntPtr h,
+        out Box b);
+
+    [DllImport("user32.dll")]
+    static extern bool ClientToScreen(
+        IntPtr h,
+        ref PointStruct pt);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindow(IntPtr h);
+
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr h);
+
+    [DllImport("user32.dll")]
     static extern bool IsIconic(IntPtr h);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(
+        IntPtr h,
+        out uint pid);
+
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(
+        IntPtr h,
+        int index);
+
+    [DllImport("user32.dll")]
+    static extern bool EnumWindows(
+        EnumWindowsProc callback,
+        IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    static extern bool ShowWindow(
+        IntPtr h,
+        int cmdShow);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(
+        IntPtr h,
+        uint cmd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern int GetWindowText(
+        IntPtr h,
+        StringBuilder lpString,
+        int nMaxCount);
+
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(
+        IntPtr h,
+        int attr,
+        out int value,
+        int size);
 
     [DllImport("user32.dll")]
     static extern IntPtr MonitorFromWindow(
@@ -2573,33 +2953,64 @@ internal sealed class Approval
         return 1;
     }
 
-    static IntPtr FindHost()
+    static bool IsWindowCloaked(IntPtr h)
     {
-        IntPtr best = IntPtr.Zero;
-        long area = 0;
+        try
+        {
+            int cloaked;
+            if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0)
+                return cloaked != 0;
+        }
+        catch (EntryPointNotFoundException)
+        {
+        }
+        catch (DllNotFoundException)
+        {
+        }
+
+        return false;
+    }
+
+    static bool TryGetClientScreenRect(IntPtr h, out Box rect)
+    {
+        rect = new Box();
+
+        Box client;
+        if (!GetClientRect(h, out client))
+            return false;
+
+        int w = client.R - client.L;
+        int hh = client.B - client.T;
+
+        if (w <= 0 || hh <= 0)
+            return false;
+
+        PointStruct tl = new PointStruct { X = client.L, Y = client.T };
+        if (!ClientToScreen(h, ref tl))
+            return false;
+
+        rect.L = tl.X;
+        rect.T = tl.Y;
+        rect.R = tl.X + w;
+        rect.B = tl.Y + hh;
+        return true;
+    }
+
+    static bool IsAntigravityProcess(uint pid, System.Collections.Generic.HashSet<uint> pids)
+    {
+        return pid != 0 && pids.Contains(pid);
+    }
+
+    static System.Collections.Generic.HashSet<uint> GetAntigravityPids()
+    {
+        var pids = new System.Collections.Generic.HashSet<uint>();
 
         foreach (var p in Process.GetProcessesByName("Antigravity"))
         using (p)
         {
             try
             {
-                var h = p.MainWindowHandle;
-                Box b;
-
-                if (h == IntPtr.Zero ||
-                    IsIconic(h) ||
-                    !GetWindowRect(h, out b))
-                    continue;
-
-                long size =
-                    (long)(b.R - b.L) *
-                    (b.B - b.T);
-
-                if (size > area)
-                {
-                    best = h;
-                    area = size;
-                }
+                pids.Add((uint)p.Id);
             }
             catch (InvalidOperationException)
             {
@@ -2609,7 +3020,555 @@ internal sealed class Approval
             }
         }
 
-        return best;
+        return pids;
+    }
+
+    IntPtr FindHost(IntPtr preferred)
+    {
+        // Fast path: reuse verified bound host handle without enumerating OS processes every tick/frame
+        if (preferred != IntPtr.Zero && IsWindow(preferred) && cachedHostPid != 0)
+        {
+            uint prefPid;
+            GetWindowThreadProcessId(preferred, out prefPid);
+            if (prefPid == cachedHostPid)
+                return preferred;
+        }
+
+        var pids = GetAntigravityPids();
+        if (pids.Count == 0)
+        {
+            cachedHostPid = 0;
+            return IntPtr.Zero;
+        }
+
+        // Keep already-bound host handle even while minimized so mode switches back cleanly
+        if (preferred != IntPtr.Zero && IsWindow(preferred))
+        {
+            uint prefPid;
+            GetWindowThreadProcessId(preferred, out prefPid);
+            if (IsAntigravityProcess(prefPid, pids))
+            {
+                cachedHostPid = prefPid;
+                return preferred;
+            }
+        }
+
+        IntPtr foreground = GetForegroundWindow();
+        IntPtr bestVisible = IntPtr.Zero;
+        long bestVisibleArea = 0;
+        IntPtr bestMinimized = IntPtr.Zero;
+
+        EnumWindows(
+            delegate(IntPtr h, IntPtr lParam)
+            {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (!IsAntigravityProcess(pid, pids))
+                    return true;
+
+                int exStyle = GetWindowLong(h, GWL_EXSTYLE);
+                if ((exStyle & WS_EX_TOOLWINDOW) != 0)
+                    return true;
+
+                if (!IsWindowVisible(h))
+                    return true;
+
+                bool minimized = IsIconic(h);
+                bool cloaked = IsWindowCloaked(h);
+
+                if (minimized || cloaked)
+                {
+                    if (bestMinimized == IntPtr.Zero)
+                        bestMinimized = h;
+                    return true;
+                }
+
+                Box b;
+                if (!GetWindowRect(h, out b))
+                    return true;
+
+                int w = b.R - b.L;
+                int hh = b.B - b.T;
+                if (w < 200 || hh < 160)
+                    return true;
+
+                if (h == foreground)
+                {
+                    bestVisible = h;
+                    bestVisibleArea = Int64.MaxValue;
+                    return false;
+                }
+
+                long area = (long)w * hh;
+                if (area > bestVisibleArea)
+                {
+                    bestVisible = h;
+                    bestVisibleArea = area;
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+
+        IntPtr chosen = bestVisible != IntPtr.Zero ? bestVisible : bestMinimized;
+
+        if (chosen == IntPtr.Zero)
+        {
+            // Fallback to MainWindowHandle if EnumWindows saw only hidden main handles
+            foreach (var p in Process.GetProcessesByName("Antigravity"))
+            using (p)
+            {
+                try
+                {
+                    if (p.MainWindowHandle != IntPtr.Zero && IsWindow(p.MainWindowHandle))
+                    {
+                        chosen = p.MainWindowHandle;
+                        break;
+                    }
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                }
+            }
+        }
+
+        if (chosen != IntPtr.Zero)
+        {
+            uint chosenPid;
+            GetWindowThreadProcessId(chosen, out chosenPid);
+            cachedHostPid = chosenPid;
+        }
+        else
+        {
+            cachedHostPid = 0;
+        }
+
+        return chosen;
+    }
+
+    internal static bool IsValidAnchorBox(Box anchor, Box hostClient, double scale)
+    {
+        if (scale <= 0)
+            scale = 1;
+
+        int w = anchor.R - anchor.L;
+        int h = anchor.B - anchor.T;
+        int hostW = hostClient.R - hostClient.L;
+        int hostH = hostClient.B - hostClient.T;
+
+        int minW = Pixels(160, scale);
+        int minH = Pixels(24, scale);
+        int maxH = Pixels(460, scale);
+        int padX = Pixels(40, scale);
+        int padB = Pixels(20, scale);
+
+        if (w < minW || h < minH || h > maxH || hostW <= 0 || hostH <= 0)
+            return false;
+
+        if (anchor.R < hostClient.L + padX || anchor.L > hostClient.R - padX)
+            return false;
+
+        if (anchor.B < hostClient.T + hostH / 3 || anchor.T > hostClient.B + padB)
+            return false;
+
+        return true;
+    }
+
+    static bool TryReadElementBox(AutomationElement element, out Box box)
+    {
+        box = new Box();
+        if (element == null)
+            return false;
+
+        try
+        {
+            if (element.Current.IsOffscreen)
+                return false;
+
+            Rect r = element.Current.BoundingRectangle;
+            if (r.IsEmpty ||
+                Double.IsNaN(r.Left) || Double.IsInfinity(r.Left) ||
+                Double.IsNaN(r.Top) || Double.IsInfinity(r.Top) ||
+                Double.IsNaN(r.Width) || Double.IsInfinity(r.Width) ||
+                Double.IsNaN(r.Height) || Double.IsInfinity(r.Height) ||
+                r.Width <= 0 || r.Height <= 0)
+            {
+                return false;
+            }
+
+            box.L = (int)Math.Round(r.Left, MidpointRounding.AwayFromZero);
+            box.T = (int)Math.Round(r.Top, MidpointRounding.AwayFromZero);
+            box.R = (int)Math.Round(r.Right, MidpointRounding.AwayFromZero);
+            box.B = (int)Math.Round(r.Bottom, MidpointRounding.AwayFromZero);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static AutomationElement LocateComposerElement(IntPtr hostHandle, Box hostClient, double hostScale)
+    {
+        try
+        {
+            var root = AutomationElement.FromHandle(hostHandle);
+            if (root == null)
+                return null;
+
+            // Primary: Antigravity chat input ("Message input" ComboBox)
+            var primaryCond = new AndCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
+                new PropertyCondition(AutomationElement.NameProperty, "Message input"));
+
+            AutomationElement inputEl = root.FindFirst(TreeScope.Descendants, primaryCond);
+
+            // Secondary fallback: bottom-most visible, on-screen Edit control in host window
+            if (inputEl == null)
+            {
+                var editCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
+                var edits = root.FindAll(TreeScope.Descendants, editCond);
+                int bestBottom = Int32.MinValue;
+
+                for (int i = 0; i < edits.Count; i++)
+                {
+                    try
+                    {
+                        if (edits[i].Current.IsOffscreen)
+                            continue;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    Box eb;
+                    if (!TryReadElementBox(edits[i], out eb))
+                        continue;
+
+                    if (!IsValidAnchorBox(eb, hostClient, hostScale))
+                        continue;
+
+                    if (eb.B > bestBottom)
+                    {
+                        bestBottom = eb.B;
+                        inputEl = edits[i];
+                    }
+                }
+            }
+
+            if (inputEl == null)
+                return null;
+
+            // Walk ancestors to find the outer composer card (surface-composer) for exact outer width & border alignment
+            AutomationElement best = inputEl;
+            var walker = TreeWalker.RawViewWalker;
+            AutomationElement cur = inputEl;
+
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                try
+                {
+                    string cls = cur.Current.ClassName ?? "";
+                    Box cb;
+                    if (TryReadElementBox(cur, out cb) && IsValidAnchorBox(cb, hostClient, hostScale))
+                    {
+                        if (cls.IndexOf("surface-composer", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            best = cur;
+                            if (cls.IndexOf("surface-composer-card", StringComparison.OrdinalIgnoreCase) < 0)
+                                break;
+                        }
+                    }
+                    cur = walker.GetParent(cur);
+                }
+                catch
+                {
+                    break;
+                }
+            }
+
+            return best;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    void ClearAnchorCache()
+    {
+        lock (anchorLock)
+        {
+            cachedAnchorHost = IntPtr.Zero;
+            cachedComposer = null;
+            hasCachedAnchor = false;
+            cachedAnchorRect = new Box();
+            anchorVersion++;
+        }
+    }
+
+    void RequestAnchorRefresh(IntPtr targetHost, Box hostClient, bool synchronousWait, int waitMs)
+    {
+        if (targetHost == IntPtr.Zero || anchorBusy)
+            return;
+
+        anchorBusy = true;
+        int ver;
+        AutomationElement existing;
+        double hostScale = HostScale(targetHost);
+
+        lock (anchorLock)
+        {
+            ver = anchorVersion;
+            existing = cachedAnchorHost == targetHost ? cachedComposer : null;
+        }
+
+        Task task = Task.Factory.StartNew(
+            delegate
+            {
+                try
+                {
+                    AutomationElement composer = existing;
+                    Box rect = new Box();
+                    bool ok = false;
+
+                    if (composer != null &&
+                        TryReadElementBox(composer, out rect) &&
+                        IsValidAnchorBox(rect, hostClient, hostScale))
+                    {
+                        ok = true;
+                    }
+                    else
+                    {
+                        composer = LocateComposerElement(targetHost, hostClient, hostScale);
+                        if (composer != null &&
+                            TryReadElementBox(composer, out rect) &&
+                            IsValidAnchorBox(rect, hostClient, hostScale))
+                        {
+                            ok = true;
+                        }
+                    }
+
+                    bool changed = false;
+
+                    lock (anchorLock)
+                    {
+                        if (ver == anchorVersion)
+                        {
+                            if (ok)
+                            {
+                                changed =
+                                    !hasCachedAnchor ||
+                                    cachedAnchorHost != targetHost ||
+                                    Math.Abs(cachedAnchorRect.L - rect.L) >= 2 ||
+                                    Math.Abs(cachedAnchorRect.T - rect.T) >= 2 ||
+                                    Math.Abs(cachedAnchorRect.R - rect.R) >= 2 ||
+                                    Math.Abs(cachedAnchorRect.B - rect.B) >= 2;
+
+                                cachedAnchorHost = targetHost;
+                                cachedComposer = composer;
+                                cachedAnchorRect = rect;
+                                hasCachedAnchor = true;
+                            }
+                            else
+                            {
+                                cachedAnchorHost = targetHost;
+                                cachedComposer = null;
+                                hasCachedAnchor = false;
+                            }
+                        }
+                    }
+
+                    if (changed && window != null && !ended && !exiting)
+                    {
+                        try
+                        {
+                            View.Dispatcher.BeginInvoke(
+                                new Action(delegate
+                                {
+                                    if (!ended && !exiting && !compact)
+                                        Place();
+                                }));
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+                finally
+                {
+                    anchorBusy = false;
+                }
+            });
+
+        if (synchronousWait && waitMs > 0)
+        {
+            try
+            {
+                task.Wait(waitMs);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    static bool IsSameApprovalBinary(uint pid)
+    {
+        if (pid == 0 || pid == SelfPid)
+            return false;
+
+        try
+        {
+            using (var p = Process.GetProcessById((int)pid))
+            {
+                return String.Equals(
+                    p.ProcessName,
+                    SelfProcessName,
+                    StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    static bool TryFindStatusWindow(IntPtr targetMonitor, IntPtr selfHwnd, out Box statusRect)
+    {
+        Box found = new Box();
+        bool hasFound = false;
+        var sb = new StringBuilder(64);
+
+        EnumWindows(
+            delegate(IntPtr h, IntPtr lParam)
+            {
+                if (h == selfHwnd || !IsWindowVisible(h) || IsIconic(h) || IsWindowCloaked(h))
+                    return true;
+
+                sb.Clear();
+                int len = GetWindowText(h, sb, sb.Capacity);
+                if (len <= 0 || sb.ToString() != StatusWindowTitle)
+                    return true;
+
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (!IsSameApprovalBinary(pid))
+                    return true;
+
+                if (targetMonitor != IntPtr.Zero && MonitorFromWindow(h, 2) != targetMonitor)
+                    return true;
+
+                Box r;
+                if (!GetWindowRect(h, out r))
+                    return true;
+
+                if (r.R - r.L < 200 || r.B - r.T < 40)
+                    return true;
+
+                found = r;
+                hasFound = true;
+                return false;
+            },
+            IntPtr.Zero);
+
+        statusRect = found;
+        return hasFound;
+    }
+
+    HostSnapshot CaptureHostSnapshot()
+    {
+        IntPtr prevHost = host;
+        host = FindHost(host);
+
+        if (host != prevHost)
+            ClearAnchorCache();
+
+        var snap = new HostSnapshot
+        {
+            Handle = host,
+            Exists = host != IntPtr.Zero && IsWindow(host)
+        };
+
+        if (snap.Exists)
+        {
+            snap.Visible = IsWindowVisible(host);
+            snap.Minimized = IsIconic(host);
+            snap.Cloaked = IsWindowCloaked(host);
+
+            if (snap.Visible && !snap.Minimized && !snap.Cloaked)
+            {
+                Box wr;
+                if (GetWindowRect(host, out wr))
+                {
+                    snap.WindowRect = wr;
+
+                    Box cr;
+                    if (!TryGetClientScreenRect(host, out cr))
+                        cr = wr;
+
+                    snap.ClientRect = cr;
+                    double hostScale = HostScale(host);
+
+                    lock (anchorLock)
+                    {
+                        if (hasCachedAnchor &&
+                            cachedAnchorHost == host &&
+                            IsValidAnchorBox(cachedAnchorRect, cr, hostScale))
+                        {
+                            snap.HasAnchor = true;
+                            snap.AnchorRect = cachedAnchorRect;
+                        }
+                    }
+                }
+                else
+                {
+                    snap.Visible = false;
+                }
+            }
+        }
+
+        if (!snap.IsAttachedReady)
+        {
+            ClearAnchorCache();
+
+            if (!active)
+            {
+                IntPtr selfHwnd = window != null
+                    ? new WindowInteropHelper(window).Handle
+                    : IntPtr.Zero;
+
+                IntPtr targetMonitor = snap.Exists
+                    ? MonitorFromWindow(host, 2)
+                    : (selfHwnd != IntPtr.Zero
+                        ? MonitorFromWindow(selfHwnd, 2)
+                        : MonitorFromWindow(IntPtr.Zero, 1));
+
+                long nowMs = clock.IsRunning ? clock.ElapsedMilliseconds : 0;
+                if (!clock.IsRunning ||
+                    targetMonitor != cachedStatusMonitor ||
+                    nowMs - lastStatusScanMs >= 250)
+                {
+                    Box statusRect;
+                    cachedHasStatus = TryFindStatusWindow(targetMonitor, selfHwnd, out statusRect);
+                    cachedStatusRect = statusRect;
+                    cachedStatusMonitor = targetMonitor;
+                    lastStatusScanMs = nowMs;
+                }
+
+                if (cachedHasStatus)
+                {
+                    snap.HasStatusWindow = true;
+                    snap.StatusRect = cachedStatusRect;
+                }
+            }
+        }
+
+        return snap;
     }
 
     internal static int Fit(
@@ -2654,44 +3613,551 @@ internal sealed class Approval
             scaleY = transform.M22;
     }
 
-    double InitialCardWidth(double workWidth)
+    internal static PlacementResult ComputePlacement(
+        bool isActiveStatus,
+        HostSnapshot hostSnap,
+        Box work,
+        double scaleX,
+        double scaleY,
+        int currentCardWidthPx,
+        int currentCardHeightPx)
     {
-        double available = Math.Max(1, workWidth - 32);
+        return ComputePlacement(
+            isActiveStatus,
+            hostSnap,
+            work,
+            scaleX,
+            scaleY,
+            currentCardWidthPx,
+            currentCardHeightPx,
+            false);
+    }
 
-        if (active)
-            return Math.Min(workWidth, 420);
+    internal static bool BoxesOverlap(Box a, Box b, int marginX, int marginY)
+    {
+        return a.L < b.R + marginX &&
+            a.R + marginX > b.L &&
+            a.T < b.B + marginY &&
+            a.B + marginY > b.T;
+    }
 
-        Box target;
+    static bool PlaceAvoidingStatus(
+        Box work,
+        Box status,
+        int cw,
+        int ch,
+        int marginX,
+        int marginY,
+        int gapX,
+        int gapY,
+        out int outX,
+        out int outY)
+    {
+        int rightX = Fit(work.R - cw - marginX, work.L, work.R, cw);
+        int bottomY = Fit(work.B - marginY - ch, work.T, work.B, ch);
 
-        if (host != IntPtr.Zero &&
-            !IsIconic(host) &&
-            GetWindowRect(host, out target))
+        int[] candX =
         {
-            double scale = HostScale(host);
+            rightX,
+            rightX,
+            rightX,
+            status.L - gapX - cw,
+            status.L - gapX - cw,
+            status.R + gapX,
+            work.L + marginX,
+            work.L + marginX
+        };
 
-            double hostLogicalW =
-                (target.R - target.L) / scale;
+        int[] candY =
+        {
+            bottomY,
+            status.T - gapY - ch,
+            status.B + gapY,
+            bottomY,
+            status.T,
+            bottomY,
+            bottomY,
+            work.T + marginY
+        };
 
-            if (hostLogicalW >= WideHostThreshold)
+        for (int i = 0; i < candX.Length; i++)
+        {
+            int fx = Fit(candX[i], work.L, work.R, cw);
+            int fy = Fit(candY[i], work.T, work.B, ch);
+            var rect = new Box { L = fx, T = fy, R = fx + cw, B = fy + ch };
+            if (!BoxesOverlap(rect, status, gapX, gapY))
             {
-                double width = Math.Min(
-                    740,
-                    Math.Max(
-                        460,
-                        hostLogicalW - SidebarWidth - 48));
-
-                return Math.Min(available, width);
+                outX = fx;
+                outY = fy;
+                return true;
             }
         }
 
-        return Math.Min(available, 680);
+        outX = rightX;
+        outY = bottomY;
+        return false;
+    }
+
+    internal static PlacementResult ComputePlacement(
+        bool isActiveStatus,
+        HostSnapshot hostSnap,
+        Box work,
+        double scaleX,
+        double scaleY,
+        int currentCardWidthPx,
+        int currentCardHeightPx,
+        bool forceFullCard)
+    {
+        if (scaleX <= 0) scaleX = 1;
+        if (scaleY <= 0) scaleY = 1;
+
+        double logicalWorkW = Math.Max(1, (work.R - work.L) / scaleX);
+        double logicalWorkH = Math.Max(1, (work.B - work.T) / scaleY);
+
+        var res = new PlacementResult
+        {
+            CollisionFree = true
+        };
+
+        if (isActiveStatus)
+        {
+            res.IsCompact = false;
+            res.CardLogicalWidth = Math.Min(logicalWorkW, 420);
+            res.MinCardLogicalWidth = Math.Min(logicalWorkW, 370);
+            res.MaxCardLogicalWidth = logicalWorkW;
+            res.MaxCardLogicalHeight = Math.Max(1, logicalWorkH - 16);
+            res.MinCardLogicalHeight = Math.Min(80, res.MaxCardLogicalHeight);
+
+            int cw = currentCardWidthPx > 0 ? currentCardWidthPx : Pixels(res.CardLogicalWidth, scaleX);
+            int ch = currentCardHeightPx > 0 ? currentCardHeightPx : Pixels(120, scaleY);
+
+            res.CardX = Fit(work.R - cw - Pixels(CornerMargin, scaleX), work.L, work.R, cw);
+            res.CardY = Fit(work.B - Pixels(CornerMargin, scaleY) - ch, work.T, work.B, ch);
+            return res;
+        }
+
+        // Antigravity host minimized / hidden / cloaked / missing -> bottom-right corner dialog (compact by default, or full card when user expands unknown permission text)
+        if (!hostSnap.IsAttachedReady)
+        {
+            res.IsCompact = !forceFullCard;
+            int marginX = Pixels(CornerMargin, scaleX);
+            int marginY = Pixels(CornerMargin, scaleY);
+            int gapX = Pixels(12, scaleX);
+            int gapY = Pixels(12, scaleY);
+
+            if (forceFullCard)
+            {
+                res.CardLogicalWidth = Math.Min(Math.Max(1, logicalWorkW - 32), 420);
+                res.MinCardLogicalWidth = Math.Min(logicalWorkW, MinAttachedCardWidth);
+                res.MaxCardLogicalWidth = logicalWorkW;
+                double maxH = logicalWorkH - 32;
+                if (hostSnap.HasStatusWindow)
+                {
+                    double aboveH = (hostSnap.StatusRect.T - gapY - work.T) / scaleY - 12;
+                    double belowH = (work.B - marginY - (hostSnap.StatusRect.B + gapY)) / scaleY;
+                    double bestBand = Math.Max(aboveH, belowH);
+                    if (bestBand >= 240)
+                        maxH = Math.Min(maxH, bestBand);
+                }
+                res.MaxCardLogicalHeight = Math.Max(1, maxH);
+                res.MinCardLogicalHeight = Math.Min(260, res.MaxCardLogicalHeight);
+            }
+            else
+            {
+                res.CardLogicalWidth = Math.Min(Math.Max(1, logicalWorkW - 32), CompactCardWidth);
+                res.MinCardLogicalWidth = Math.Min(logicalWorkW, 280);
+                res.MaxCardLogicalWidth = Math.Min(logicalWorkW, 380);
+                res.MaxCardLogicalHeight = Math.Max(1, Math.Min(240, logicalWorkH - 32));
+                res.MinCardLogicalHeight = Math.Min(80, res.MaxCardLogicalHeight);
+            }
+
+            int cw = currentCardWidthPx > 0 ? currentCardWidthPx : Pixels(res.CardLogicalWidth, scaleX);
+            int ch = currentCardHeightPx > 0 ? currentCardHeightPx : Pixels(forceFullCard ? 360 : 104, scaleY);
+
+            if (hostSnap.HasStatusWindow)
+            {
+                int ax;
+                int ay;
+                if (PlaceAvoidingStatus(work, hostSnap.StatusRect, cw, ch, marginX, marginY, gapX, gapY, out ax, out ay))
+                {
+                    res.CardX = ax;
+                    res.CardY = ay;
+                    res.CollisionFree = true;
+
+                    // Prevent rebound expansion on subsequent passes if default width/height would collide with status window
+                    if (currentCardWidthPx > 0)
+                    {
+                        int defCw = Pixels(res.CardLogicalWidth, scaleX);
+                        int tx;
+                        int ty;
+                        if (defCw > cw && !PlaceAvoidingStatus(work, hostSnap.StatusRect, defCw, ch, marginX, marginY, gapX, gapY, out tx, out ty))
+                        {
+                            double capW = Math.Max(1, cw / scaleX);
+                            res.CardLogicalWidth = Math.Min(res.CardLogicalWidth, capW);
+                            res.MaxCardLogicalWidth = Math.Min(res.MaxCardLogicalWidth, capW);
+                            res.MinCardLogicalWidth = Math.Min(res.MinCardLogicalWidth, res.CardLogicalWidth);
+                        }
+                    }
+
+                    if (currentCardHeightPx > 0)
+                    {
+                        int defCh = Pixels(res.MaxCardLogicalHeight, scaleY);
+                        int tx;
+                        int ty;
+                        int effCw = Pixels(res.CardLogicalWidth, scaleX);
+                        if (defCh > ch && !PlaceAvoidingStatus(work, hostSnap.StatusRect, Math.Min(cw, effCw), defCh, marginX, marginY, gapX, gapY, out tx, out ty))
+                        {
+                            double capH = Math.Max(1, ch / scaleY);
+                            res.MaxCardLogicalHeight = Math.Min(res.MaxCardLogicalHeight, capH);
+                            res.MinCardLogicalHeight = Math.Min(res.MinCardLogicalHeight, res.MaxCardLogicalHeight);
+                        }
+                    }
+                }
+                else
+                {
+                    // All default-size candidates collided: shrink into the largest collision-free band around status window
+                    Box[] bands =
+                    {
+                        // Above status
+                        new Box { L = work.L, T = work.T, R = work.R, B = Math.Min(work.B, hostSnap.StatusRect.T - gapY) },
+                        // Below status
+                        new Box { L = work.L, T = Math.Max(work.T, hostSnap.StatusRect.B + gapY), R = work.R, B = work.B },
+                        // Left of status
+                        new Box { L = work.L, T = work.T, R = Math.Min(work.R, hostSnap.StatusRect.L - gapX), B = work.B },
+                        // Right of status
+                        new Box { L = Math.Max(work.L, hostSnap.StatusRect.R + gapX), T = work.T, R = work.R, B = work.B }
+                    };
+
+                    int minSafeW = Pixels(forceFullCard ? 300 : 240, scaleX);
+                    int minSafeH = Pixels(forceFullCard ? 160 : 76, scaleY);
+
+                    int bestIdx = -1;
+                    long bestArea = -1;
+                    int bestW = 0;
+                    int bestH = 0;
+
+                    for (int i = 0; i < bands.Length; i++)
+                    {
+                        int bw = bands[i].R - bands[i].L;
+                        int bh = bands[i].B - bands[i].T;
+                        if (bw < minSafeW || bh < minSafeH)
+                            continue;
+
+                        int fitW = Math.Min(cw, bw);
+                        int fitH = Math.Min(ch, bh);
+                        long area = (long)fitW * fitH;
+                        if (area > bestArea)
+                        {
+                            bestArea = area;
+                            bestIdx = i;
+                            bestW = fitW;
+                            bestH = fitH;
+                        }
+                    }
+
+                    if (bestIdx >= 0)
+                    {
+                        Box band = bands[bestIdx];
+                        double shrunkLogicalW = Math.Max(1, bestW / scaleX);
+                        double shrunkLogicalH = Math.Max(1, bestH / scaleY);
+
+                        res.CardLogicalWidth = shrunkLogicalW;
+                        res.MaxCardLogicalWidth = Math.Min(res.MaxCardLogicalWidth, shrunkLogicalW);
+                        res.MinCardLogicalWidth = Math.Min(res.MinCardLogicalWidth, shrunkLogicalW);
+                        res.MaxCardLogicalHeight = Math.Min(res.MaxCardLogicalHeight, shrunkLogicalH);
+                        res.MinCardLogicalHeight = Math.Min(res.MinCardLogicalHeight, res.MaxCardLogicalHeight);
+
+                        int bx = Fit(work.R - bestW - marginX, band.L, band.R, bestW);
+                        int by = bestIdx == 0
+                            ? Fit(band.B - bestH, band.T, band.B, bestH)
+                            : bestIdx == 1
+                                ? Fit(band.T, band.T, band.B, bestH)
+                                : Fit(work.B - marginY - bestH, band.T, band.B, bestH);
+
+                        var shrunkRect = new Box { L = bx, T = by, R = bx + bestW, B = by + bestH };
+                        res.CardX = bx;
+                        res.CardY = by;
+                        res.CollisionFree = !BoxesOverlap(shrunkRect, hostSnap.StatusRect, gapX, gapY);
+                    }
+                    else
+                    {
+                        // Physically impossible to place without overlapping status window; mark CollisionFree = false
+                        res.CardX = ax;
+                        res.CardY = ay;
+                        res.CollisionFree = false;
+                    }
+                }
+            }
+            else
+            {
+                res.CardX = Fit(work.R - cw - marginX, work.L, work.R, cw);
+                res.CardY = Fit(work.B - marginY - ch, work.T, work.B, ch);
+                res.CollisionFree = true;
+            }
+
+            return res;
+        }
+
+        // Antigravity host open -> embedded/attached above the real input bar, adapting to its width & position
+        res.IsCompact = false;
+        double availableW = Math.Max(1, logicalWorkW - 32);
+        res.MinCardLogicalWidth = Math.Min(logicalWorkW, MinAttachedCardWidth);
+        res.MaxCardLogicalWidth = logicalWorkW;
+
+        Box target = hostSnap.ClientRect;
+        double hostLogicalW = (target.R - target.L) / scaleX;
+
+        if (hostSnap.HasAnchor)
+        {
+            double anchorLogicalW = (hostSnap.AnchorRect.R - hostSnap.AnchorRect.L) / scaleX;
+            double desiredW = Math.Min(MaxAttachedCardWidth, Math.Max(MinAttachedCardWidth, anchorLogicalW));
+            res.CardLogicalWidth = Math.Min(availableW, desiredW);
+
+            int bottomAnchor = Math.Min(hostSnap.AnchorRect.T, work.B) - Pixels(ComposerGap, scaleY);
+            double availableAbove = (bottomAnchor - Math.Max(target.T, work.T)) / scaleY - 12;
+            double maxAllowedH = Math.Max(260, Math.Min(logicalWorkH - 16, availableAbove > 260 ? availableAbove : logicalWorkH - 16));
+            res.MaxCardLogicalHeight = Math.Max(1, Math.Min(logicalWorkH - 16, maxAllowedH));
+            res.MinCardLogicalHeight = Math.Min(300, res.MaxCardLogicalHeight);
+
+            int cw = currentCardWidthPx > 0 ? currentCardWidthPx : Pixels(res.CardLogicalWidth, scaleX);
+            int ch = currentCardHeightPx > 0 ? currentCardHeightPx : Pixels(340, scaleY);
+
+            int centerX = (int)Math.Round(
+                (hostSnap.AnchorRect.L + (double)hostSnap.AnchorRect.R - cw) / 2.0,
+                MidpointRounding.AwayFromZero);
+
+            res.CardX = Fit(centerX, work.L, work.R, cw);
+            res.CardY = Fit(bottomAnchor - ch, work.T, work.B, ch);
+            return res;
+        }
+
+        // Fallback when UIA anchor hasn't resolved yet: align to host chat area bottom
+        double fallbackW;
+        if (hostLogicalW >= WideHostThreshold)
+        {
+            fallbackW = Math.Min(740, Math.Max(420, hostLogicalW - SidebarWidth - 48));
+        }
+        else
+        {
+            fallbackW = Math.Min(680, Math.Max(MinAttachedCardWidth, hostLogicalW - 32));
+        }
+
+        res.CardLogicalWidth = Math.Min(availableW, fallbackW);
+        res.MaxCardLogicalHeight = Math.Max(1, logicalWorkH - 16);
+        res.MinCardLogicalHeight = Math.Min(300, res.MaxCardLogicalHeight);
+
+        int fcw = currentCardWidthPx > 0 ? currentCardWidthPx : Pixels(res.CardLogicalWidth, scaleX);
+        int fch = currentCardHeightPx > 0 ? currentCardHeightPx : Pixels(340, scaleY);
+
+        int contentLeft = target.L;
+        if (target.R - target.L >= WideHostThreshold * scaleX)
+            contentLeft += Pixels(SidebarWidth, scaleX);
+
+        int cardX = (int)Math.Round(
+            (contentLeft + (double)target.R - fcw) / 2.0,
+            MidpointRounding.AwayFromZero);
+
+        int bottom = Math.Min(target.B, work.B) - Pixels(20, scaleY);
+
+        res.CardX = Fit(cardX, work.L, work.R, fcw);
+        res.CardY = Fit(bottom - fch, work.T, work.B, fch);
+        return res;
+    }
+
+    static bool IsExternalOwner(IntPtr ownerHwnd)
+    {
+        if (ownerHwnd == IntPtr.Zero)
+            return false;
+
+        uint ownerPid;
+        GetWindowThreadProcessId(ownerHwnd, out ownerPid);
+        return ownerPid != 0 && ownerPid != SelfPid;
+    }
+
+    static IntPtr EffectiveExternalOwner(IntPtr h)
+    {
+        IntPtr raw = GetWindow(h, GW_OWNER);
+        return IsExternalOwner(raw) ? raw : IntPtr.Zero;
+    }
+
+    bool TrySetOwner(IntPtr h, IntPtr desiredOwner)
+    {
+        if (EffectiveExternalOwner(h) == desiredOwner)
+            return true;
+
+        try
+        {
+            new WindowInteropHelper(window).Owner = desiredOwner;
+        }
+        catch
+        {
+        }
+
+        return EffectiveExternalOwner(h) == desiredOwner;
+    }
+
+    void ApplyOwnerAndZOrder(IntPtr h, IntPtr desiredOwner, bool desiredTopmost, int x, int y, bool moveWindow, bool forceZOrder)
+    {
+        if (window == null || h == IntPtr.Zero)
+            return;
+
+        IntPtr currentOwner = EffectiveExternalOwner(h);
+        bool ownerChanged = currentOwner != desiredOwner;
+        bool topmostChanged = window.Topmost != desiredTopmost;
+        bool hidden = !IsWindowVisible(h);
+
+        if (desiredOwner == IntPtr.Zero)
+        {
+            // Detach external Owner FIRST so Windows never keeps the dialog hidden with a minimized owner
+            // Note: with ShowInTaskbar=false, WPF may attach its own in-process hidden owner; EffectiveExternalOwner treats that as detached.
+            if (ownerChanged)
+            {
+                bool detached = TrySetOwner(h, IntPtr.Zero);
+                if (!detached)
+                {
+                    // Explicit degrade: keep topmost true and attempt visibility restore without pretending detached
+                    desiredTopmost = true;
+                }
+            }
+
+            if (window.Topmost != desiredTopmost)
+            {
+                window.Topmost = desiredTopmost;
+                topmostChanged = true;
+            }
+        }
+        else
+        {
+            // Clear Topmost FIRST before binding Owner to host window
+            if (window.Topmost)
+            {
+                window.Topmost = false;
+                topmostChanged = true;
+                SetWindowPos(
+                    h,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+
+            if (ownerChanged)
+            {
+                bool bound = TrySetOwner(h, desiredOwner);
+                if (!bound)
+                {
+                    // Fallback to independent topmost if cross-integrity or stale host prevented Owner binding
+                    desiredTopmost = true;
+                    if (!window.Topmost)
+                    {
+                        window.Topmost = true;
+                        topmostChanged = true;
+                    }
+                }
+            }
+        }
+
+        int flags = SWP_NOSIZE | SWP_NOACTIVATE;
+        if (!moveWindow)
+            flags |= SWP_NOMOVE;
+
+        if (ownerChanged || topmostChanged || forceZOrder || hidden)
+        {
+            flags |= SWP_SHOWWINDOW;
+            bool ok = SetWindowPos(
+                h,
+                desiredTopmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                x,
+                y,
+                0,
+                0,
+                flags);
+
+            if (!ok || !IsWindowVisible(h))
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+
+            if (!ok && moveWindow)
+            {
+                SetWindowPos(
+                    h,
+                    IntPtr.Zero,
+                    x,
+                    y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+            }
+        }
+        else if (moveWindow)
+        {
+            flags |= SWP_NOZORDER | SWP_NOOWNERZORDER;
+            SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, flags);
+            if (!IsWindowVisible(h))
+                ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+
+    void SyncHostAndPlacement()
+    {
+        if (window == null || !window.IsLoaded || active || ended || exiting)
+            return;
+
+        var snap = CaptureHostSnapshot();
+
+        if (snap.IsAttachedReady)
+            expandedForOriginal = false;
+
+        bool shouldBeCompact = !snap.IsAttachedReady && !expandedForOriginal;
+        bool modeChanged = shouldBeCompact != compact;
+
+        if (modeChanged)
+        {
+            if (shouldBeCompact)
+            {
+                var h = new WindowInteropHelper(window).Handle;
+                if (h != IntPtr.Zero)
+                {
+                    TrySetOwner(h, IntPtr.Zero);
+                }
+            }
+
+            SetCompact(shouldBeCompact);
+            window.UpdateLayout();
+            Place(snap, true);
+        }
+        else if (!compact && snap.IsAttachedReady)
+        {
+            // Periodically refresh real composer bounds in background (~300ms) for smooth resize/sidebar adaptation
+            anchorTick++;
+            if (!snap.HasAnchor || (anchorTick % 2 == 0))
+            {
+                RequestAnchorRefresh(snap.Handle, snap.ClientRect, false, 0);
+            }
+
+            if (!entering)
+            {
+                Place(snap, false);
+            }
+        }
+        else if (compact || expandedForOriginal)
+        {
+            // Ensure corner window stays visible & avoids overlapping status window
+            Place(snap, false);
+        }
     }
 
     void Place()
     {
+        var snap = active ? new HostSnapshot() : CaptureHostSnapshot();
+        Place(snap, false);
+    }
+
+    void Place(HostSnapshot snap, bool forceZOrder)
+    {
         if (window == null ||
             !window.IsLoaded ||
-            moved ||
             placing)
             return;
 
@@ -2701,158 +4167,264 @@ internal sealed class Approval
         {
             var h = new WindowInteropHelper(window).Handle;
 
-            Box b;
-            Box target = new Box();
+            if (!active && !ended && !exiting)
+            {
+                if (snap.IsAttachedReady)
+                    expandedForOriginal = false;
 
+                bool desiredCompact = !snap.IsAttachedReady && !expandedForOriginal;
+                if (desiredCompact != compact)
+                {
+                    if (desiredCompact && h != IntPtr.Zero)
+                        TrySetOwner(h, IntPtr.Zero);
+
+                    SetCompact(desiredCompact);
+                    window.UpdateLayout();
+                    forceZOrder = true;
+                }
+            }
+
+            Box b;
             if (h == IntPtr.Zero ||
                 !GetWindowRect(h, out b))
                 return;
 
-            bool found =
-                !active &&
-                host != IntPtr.Zero &&
-                !IsIconic(host) &&
-                GetWindowRect(host, out target);
+            IntPtr monitorHandle =
+                !active && snap.Exists
+                    ? MonitorFromWindow(snap.Handle, 2)
+                    : MonitorFromWindow(h, 2);
 
             var info = new MonitorInfo
             {
                 Size = Marshal.SizeOf(typeof(MonitorInfo))
             };
 
-            if (!GetMonitorInfo(
-                MonitorFromWindow(
-                    found ? host : h,
-                    2),
-                ref info))
+            if (!GetMonitorInfo(monitorHandle, ref info))
                 return;
 
             var work = info.Work;
-
-            if (!found)
-                target = work;
 
             double scaleX;
             double scaleY;
 
             GetWindowScale(out scaleX, out scaleY);
 
-            double logicalWorkWidth =
-                (work.R - work.L) / scaleX;
-
-            double logicalWorkHeight =
-                (work.B - work.T) / scaleY;
-
-            double maxCardHeight = Math.Max(
-                1,
-                logicalWorkHeight - 16);
-
-            double maxWindowHeight =
-                maxCardHeight + ShadowT + ShadowB;
-
-            double minWindowHeight =
-                Math.Min(
-                    active ? 80 : 300,
-                    maxCardHeight) +
-                ShadowT +
-                ShadowB;
-
-            double maxWindowWidth =
-                Math.Max(1, logicalWorkWidth) +
-                ShadowL +
-                ShadowR;
-
-            double minWindowWidth =
-                Math.Min(logicalWorkWidth, 370) +
-                ShadowL +
-                ShadowR;
-
-            if (window.MinHeight != minWindowHeight)
-                window.MinHeight = minWindowHeight;
-
-            if (window.MaxHeight != maxWindowHeight)
-                window.MaxHeight = maxWindowHeight;
-
-            if (window.MinWidth != minWindowWidth)
-                window.MinWidth = minWindowWidth;
-
-            if (window.MaxWidth != maxWindowWidth)
-                window.MaxWidth = maxWindowWidth;
-
             int shadowLeft = Pixels(ShadowL, scaleX);
             int shadowRight = Pixels(ShadowR, scaleX);
             int shadowTop = Pixels(ShadowT, scaleY);
             int shadowBottom = Pixels(ShadowB, scaleY);
 
+            bool forceFull = !active && expandedForOriginal && !snap.IsAttachedReady;
+
+            // First compute target card width & limits
+            var initialCalc = ComputePlacement(
+                active,
+                snap,
+                work,
+                scaleX,
+                scaleY,
+                0,
+                0,
+                forceFull);
+
+            double minWindowW = initialCalc.MinCardLogicalWidth + ShadowL + ShadowR;
+            double maxWindowW = initialCalc.MaxCardLogicalWidth + ShadowL + ShadowR;
+            double minWindowH = initialCalc.MinCardLogicalHeight + ShadowT + ShadowB;
+            double maxWindowH = initialCalc.MaxCardLogicalHeight + ShadowT + ShadowB;
+
+            if (Math.Abs(window.MinWidth - minWindowW) >= 1)
+                window.MinWidth = minWindowW;
+
+            if (Math.Abs(window.MaxWidth - maxWindowW) >= 1)
+                window.MaxWidth = maxWindowW;
+
+            if (Math.Abs(window.MinHeight - minWindowH) >= 1)
+                window.MinHeight = minWindowH;
+
+            if (Math.Abs(window.MaxHeight - maxWindowH) >= 1)
+                window.MaxHeight = maxWindowH;
+
+            double desiredWindowW = initialCalc.CardLogicalWidth + ShadowL + ShadowR;
+            bool widthChanged = !entering && Math.Abs(window.Width - desiredWindowW) >= 2.0;
+            bool heightOverflow = (b.B - b.T) > Pixels(maxWindowH, scaleY) + 2;
+
+            if (widthChanged || heightOverflow)
+            {
+                if (widthChanged)
+                    window.Width = desiredWindowW;
+
+                window.UpdateLayout();
+                if (!GetWindowRect(h, out b))
+                    return;
+            }
+
             int windowWidth = b.R - b.L;
             int windowHeight = b.B - b.T;
 
-            int cardWidth = Math.Max(
-                1,
-                windowWidth - shadowLeft - shadowRight);
+            int cardWidth = Math.Max(1, windowWidth - shadowLeft - shadowRight);
+            int cardHeight = Math.Max(1, windowHeight - shadowTop - shadowBottom);
 
-            int cardHeight = Math.Max(
-                1,
-                windowHeight - shadowTop - shadowBottom);
+            var finalCalc = ComputePlacement(
+                active,
+                snap,
+                work,
+                scaleX,
+                scaleY,
+                cardWidth,
+                cardHeight,
+                forceFull);
 
-            int contentLeft = target.L;
-
-            if (found &&
-                target.R - target.L >=
-                    WideHostThreshold * scaleX)
+            if (!finalCalc.CollisionFree && !active && snap.HasStatusWindow)
             {
-                contentLeft += Pixels(
-                    SidebarWidth,
-                    scaleX);
+                // Never cover the status window's revoke button when screen space cannot fit safely; deny and close immediately
+                Commit(1, clock.ElapsedMilliseconds);
+                CloseImmediately();
+                return;
             }
 
-            int cardX;
+            // If finalCalc shrunk bounds to avoid status collision, tighten monotonically (never expand back during status avoidance)
+            double finalMinW = finalCalc.MinCardLogicalWidth + ShadowL + ShadowR;
+            double finalMaxW = finalCalc.MaxCardLogicalWidth + ShadowL + ShadowR;
+            double finalMinH = finalCalc.MinCardLogicalHeight + ShadowT + ShadowB;
+            double finalMaxH = finalCalc.MaxCardLogicalHeight + ShadowT + ShadowB;
+            double finalDesiredW = finalCalc.CardLogicalWidth + ShadowL + ShadowR;
 
-            if (active)
+            if (!active && snap.HasStatusWindow)
             {
-                cardX =
-                    work.R -
-                    cardWidth -
-                    Pixels(16, scaleX);
+                finalMaxW = Math.Min(maxWindowW, finalMaxW);
+                finalMaxH = Math.Min(maxWindowH, finalMaxH);
+                finalDesiredW = Math.Min(desiredWindowW, finalDesiredW);
+                finalMinW = Math.Min(finalMinW, finalDesiredW);
+                finalMinH = Math.Min(finalMinH, finalMaxH);
             }
-            else
+
+            bool tightenHeight = finalMaxH < window.MaxHeight - 0.5 || (b.B - b.T) > Pixels(finalMaxH, scaleY) + 1;
+            bool tightenWidth = finalDesiredW < window.Width - 1.0 || (!snap.HasStatusWindow && Math.Abs(window.Width - finalDesiredW) >= 2.0);
+
+            if (!entering && (tightenHeight || tightenWidth))
             {
-                cardX = (int)Math.Round(
-                    (contentLeft + (double)target.R - cardWidth) / 2.0,
-                    MidpointRounding.AwayFromZero);
+                window.MinWidth = finalMinW;
+                window.MaxWidth = finalMaxW;
+                window.MinHeight = finalMinH;
+                window.MaxHeight = finalMaxH;
+                window.Width = finalDesiredW;
+                window.UpdateLayout();
+
+                if (GetWindowRect(h, out b))
+                {
+                    int cw2 = Math.Max(1, (b.R - b.L) - shadowLeft - shadowRight);
+                    int ch2 = Math.Max(1, (b.B - b.T) - shadowTop - shadowBottom);
+                    finalCalc = ComputePlacement(
+                        active,
+                        snap,
+                        work,
+                        scaleX,
+                        scaleY,
+                        cw2,
+                        ch2,
+                        forceFull);
+                    cardWidth = cw2;
+                    cardHeight = ch2;
+                }
             }
 
-            int bottom = active
-                ? work.B - Pixels(16, scaleY)
-                : Math.Min(target.B, work.B) -
-                    Pixels(20, scaleY);
+            int safeX = finalCalc.CardX - shadowLeft;
+            int safeY = finalCalc.CardY - shadowTop;
+            int x = safeX;
+            int y = safeY;
 
-            int cardY = bottom - cardHeight;
-
-            cardX = Fit(
-                cardX,
-                work.L,
-                work.R,
-                cardWidth);
-
-            cardY = Fit(
-                cardY,
-                work.T,
-                work.B,
-                cardHeight);
-
-            int x = cardX - shadowLeft;
-            int y = cardY - shadowTop;
-
-            if (b.L != x || b.T != y)
+            var currentCardBox = new Box
             {
-                SetWindowPos(
-                    h,
-                    IntPtr.Zero,
-                    x,
-                    y,
-                    0,
-                    0,
-                    0x15);
+                L = b.L + shadowLeft,
+                T = b.T + shadowTop,
+                R = b.L + shadowLeft + cardWidth,
+                B = b.T + shadowTop + cardHeight
+            };
+
+            int statusGapX = Pixels(12, scaleX);
+            int statusGapY = Pixels(12, scaleY);
+
+            bool collidesStatus =
+                !active &&
+                snap.HasStatusWindow &&
+                BoxesOverlap(
+                    currentCardBox,
+                    snap.StatusRect,
+                    statusGapX,
+                    statusGapY);
+
+            bool clampedOutOfWork =
+                moved &&
+                !forceZOrder &&
+                !compact &&
+                !collidesStatus &&
+                (currentCardBox.L < work.L ||
+                 currentCardBox.R > work.R ||
+                 currentCardBox.T < work.T ||
+                 currentCardBox.B > work.B);
+
+            if (clampedOutOfWork)
+            {
+                int cx = Fit(currentCardBox.L, work.L, work.R, cardWidth);
+                int cy = Fit(currentCardBox.T, work.T, work.B, cardHeight);
+                x = cx - shadowLeft;
+                y = cy - shadowTop;
+            }
+
+            bool allowMove = !moved || forceZOrder || compact || collidesStatus || clampedOutOfWork;
+
+            // Final physical-rect collision gate AFTER all coordinate adjustments and BEFORE ApplyOwnerAndZOrder
+            if (!active && snap.HasStatusWindow)
+            {
+                int effCardX = allowMove ? (x + shadowLeft) : currentCardBox.L;
+                int effCardY = allowMove ? (y + shadowTop) : currentCardBox.T;
+                var effCardBox = new Box
+                {
+                    L = effCardX,
+                    T = effCardY,
+                    R = effCardX + cardWidth,
+                    B = effCardY + cardHeight
+                };
+
+                if (BoxesOverlap(effCardBox, snap.StatusRect, statusGapX, statusGapY))
+                {
+                    // Revert clamped/manual coordinates back to the verified collision-free safe target
+                    x = safeX;
+                    y = safeY;
+                    allowMove = true;
+                    collidesStatus = true;
+
+                    var safeCardBox = new Box
+                    {
+                        L = safeX + shadowLeft,
+                        T = safeY + shadowTop,
+                        R = safeX + shadowLeft + cardWidth,
+                        B = safeY + shadowTop + cardHeight
+                    };
+
+                    if (!finalCalc.CollisionFree ||
+                        BoxesOverlap(safeCardBox, snap.StatusRect, statusGapX, statusGapY))
+                    {
+                        Commit(1, clock.ElapsedMilliseconds);
+                        CloseImmediately();
+                        return;
+                    }
+                }
+            }
+
+            int moveThreshold = (collidesStatus || clampedOutOfWork) ? 1 : 2;
+            bool needsMove = allowMove && (Math.Abs(b.L - x) >= moveThreshold || Math.Abs(b.T - y) >= moveThreshold);
+
+            IntPtr desiredOwner = (!active && !finalCalc.IsCompact && snap.IsAttachedReady)
+                ? snap.Handle
+                : IntPtr.Zero;
+
+            bool desiredTopmost = active || finalCalc.IsCompact || !snap.IsAttachedReady;
+            IntPtr currentExternalOwner = EffectiveExternalOwner(h);
+
+            if (needsMove || forceZOrder || currentExternalOwner != desiredOwner || window.Topmost != desiredTopmost || !IsWindowVisible(h))
+            {
+                ApplyOwnerAndZOrder(h, desiredOwner, desiredTopmost, x, y, needsMove, forceZOrder);
             }
         }
         finally
@@ -2861,7 +4433,47 @@ internal sealed class Approval
         }
     }
 
+    IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == WM_DPICHANGED && window != null && !ended && !exiting)
+        {
+            try
+            {
+                View.Dispatcher.BeginInvoke(
+                    DispatcherPriority.Loaded,
+                    new Action(delegate
+                    {
+                        if (!ended && !exiting)
+                            Place();
+                    }));
+            }
+            catch
+            {
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    void PlayCompactEnter() { PlaySlideFadeEnter(6, 150, false); }
+
     // Window shell
+
+    static DropShadowEffect BuildShadow()
+    {
+        var shadow = new DropShadowEffect
+        {
+            BlurRadius = 36,
+            ShadowDepth = 12,
+            Direction = 270,
+            Color = Colors.Black,
+            Opacity = .50,
+            RenderingBias = RenderingBias.Quality
+        };
+        if (shadow.CanFreeze)
+            shadow.Freeze();
+        return shadow;
+    }
 
     Grid BuildShell()
     {
@@ -2876,15 +4488,7 @@ internal sealed class Approval
             ClipToBounds = false,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 36,
-                ShadowDepth = 12,
-                Direction = 270,
-                Color = Colors.Black,
-                Opacity = .50,
-                RenderingBias = RenderingBias.Quality
-            },
+            Effect = BuildShadow(),
             Child = View
         };
 
@@ -2906,74 +4510,100 @@ internal sealed class Approval
 
     internal int Show(StreamReader input)
     {
-        var work = SystemParameters.WorkArea;
+        var workArea = SystemParameters.WorkArea;
+        Box workBox = new Box
+        {
+            L = (int)Math.Round(workArea.Left),
+            T = (int)Math.Round(workArea.Top),
+            R = (int)Math.Round(workArea.Right),
+            B = (int)Math.Round(workArea.Bottom)
+        };
+        double scale = 1;
 
-        double workWidth = work.Width;
-        double workHeight = work.Height;
+        HostSnapshot initialSnap = new HostSnapshot();
 
         if (!active)
         {
-            host = FindHost();
+            initialSnap = CaptureHostSnapshot();
 
-            if (host != IntPtr.Zero)
+            if (initialSnap.IsAttachedReady)
+            {
+                // Bounded quick UIA lookup (up to 350ms) so first frame snaps accurately to the real input bar
+                RequestAnchorRefresh(initialSnap.Handle, initialSnap.ClientRect, true, 350);
+                initialSnap = CaptureHostSnapshot();
+            }
+
+            if (initialSnap.Exists)
             {
                 var monitor = new MonitorInfo
                 {
                     Size = Marshal.SizeOf(typeof(MonitorInfo))
                 };
 
-                if (GetMonitorInfo(
-                    MonitorFromWindow(host, 2),
-                    ref monitor))
+                if (GetMonitorInfo(MonitorFromWindow(initialSnap.Handle, 2), ref monitor))
                 {
-                    double scale = HostScale(host);
-
-                    workWidth =
-                        (monitor.Work.R - monitor.Work.L) / scale;
-
-                    workHeight =
-                        (monitor.Work.B - monitor.Work.T) / scale;
+                    workBox = monitor.Work;
+                    scale = HostScale(initialSnap.Handle);
                 }
             }
+            else
+            {
+                var monitor = new MonitorInfo
+                {
+                    Size = Marshal.SizeOf(typeof(MonitorInfo))
+                };
+
+                if (GetMonitorInfo(MonitorFromWindow(IntPtr.Zero, 1), ref monitor))
+                {
+                    workBox = monitor.Work;
+                    scale = HostScale(IntPtr.Zero);
+                }
+            }
+
+            SetCompact(!initialSnap.IsAttachedReady);
         }
 
-        double cardW = InitialCardWidth(workWidth);
+        var initialCalc = ComputePlacement(
+            active,
+            initialSnap,
+            workBox,
+            scale,
+            scale,
+            0,
+            0);
 
-        double maxCardH = Math.Max(
-            1,
-            workHeight - 16);
+        bool startTopmost = active || initialCalc.IsCompact;
 
         window = new Window
         {
-            Title = "Computer Use · 本机授权",
+            Title = active ? StatusWindowTitle : ApprovalWindowTitle,
             Content = BuildShell(),
             WindowStyle = WindowStyle.None,
-            Topmost = true,
-            ShowActivated = !active,
+            Topmost = startTopmost,
+            ShowInTaskbar = false,
+            ShowActivated = !active && !initialCalc.IsCompact,
             WindowStartupLocation =
-                WindowStartupLocation.CenterScreen,
+                WindowStartupLocation.Manual,
 
-            Width = cardW + ShadowL + ShadowR,
+            Width = initialCalc.CardLogicalWidth + ShadowL + ShadowR,
 
             MinWidth =
-                Math.Min(workWidth, 370) +
+                initialCalc.MinCardLogicalWidth +
                 ShadowL +
                 ShadowR,
 
             MaxWidth =
-                workWidth +
+                initialCalc.MaxCardLogicalWidth +
                 ShadowL +
                 ShadowR,
 
             MinHeight =
-                Math.Min(
-                    active ? 80 : 300,
-                    maxCardH) +
+                initialCalc.MinCardLogicalHeight +
                 ShadowT +
                 ShadowB,
 
             MaxHeight =
-                maxCardH +
+                initialCalc.MaxCardLogicalHeight +
                 ShadowT +
                 ShadowB,
 
@@ -2983,7 +4613,7 @@ internal sealed class Approval
             Background = Brushes.Transparent,
             AllowsTransparency = true,
 
-            ResizeMode = active
+            ResizeMode = (active || initialCalc.IsCompact)
                 ? ResizeMode.NoResize
                 : ResizeMode.CanResize
         };
@@ -2996,7 +4626,7 @@ internal sealed class Approval
 
                 GlassFrameThickness = new Thickness(0),
 
-                ResizeBorderThickness = active
+                ResizeBorderThickness = (active || initialCalc.IsCompact)
                     ? new Thickness(0)
                     : new Thickness(
                         ShadowL + 4,
@@ -3009,16 +4639,36 @@ internal sealed class Approval
                 UseAeroCaptionButtons = false
             });
 
+        window.SourceInitialized += delegate
+        {
+            var helper = new WindowInteropHelper(window);
+            if (!active && !compact && initialSnap.IsAttachedReady)
+            {
+                if (!TrySetOwner(helper.Handle, initialSnap.Handle))
+                {
+                    window.Topmost = true;
+                }
+            }
+
+            hwndSource = HwndSource.FromHwnd(helper.Handle);
+            if (hwndSource != null)
+                hwndSource.AddHook(WndProc);
+        };
+
         window.Loaded += delegate
         {
             window.UpdateLayout();
-            Place();
+            Place(initialSnap, true);
 
             if (active && SystemParameters.ClientAreaAnimation &&
                 !ended && !exiting && !activeDismissing)
             {
                 ResetStagger();
                 PlayActiveEnter();
+            }
+            else if (!active && compact && !ended)
+            {
+                PlayCompactEnter();
             }
             else if (!active && CanAnimate && !ended)
             {
@@ -3066,8 +4716,10 @@ internal sealed class Approval
             else if (!active &&
                      e.Key == Key.Return &&
                      (e.IsRepeat ||
-                      !Get<Button>("Allow").IsEnabled &&
-                      Get<Button>("Allow").IsKeyboardFocused))
+                      (!Get<Button>("Allow").IsEnabled &&
+                       Get<Button>("Allow").IsKeyboardFocused) ||
+                      (!Get<Button>("MiniAllow").IsEnabled &&
+                       Get<Button>("MiniAllow").IsKeyboardFocused)))
             {
                 e.Handled = true;
             }
@@ -3083,7 +4735,8 @@ internal sealed class Approval
 
             if (!active)
             {
-                Get<Button>("Deny").Focus();
+                if (!compact)
+                    Get<Button>("Deny").Focus();
             }
             else
             {
@@ -3116,26 +4769,23 @@ internal sealed class Approval
             CancelCloseTimer();
             StopRiskTracking();
             StopPulse();
+            ClearAnchorCache();
+
+            if (hwndSource != null)
+            {
+                hwndSource.RemoveHook(WndProc);
+                hwndSource = null;
+            }
 
             timer.Stop();
             clock.Stop();
 
-            if (active)
-            {
-                View.Dispatcher.BeginInvokeShutdown(
-                    DispatcherPriority.Normal);
-            }
+            View.Dispatcher.BeginInvokeShutdown(
+                DispatcherPriority.Normal);
         };
 
-        if (active)
-        {
-            window.Show();
-            Dispatcher.Run();
-        }
-        else
-        {
-            window.ShowDialog();
-        }
+        window.Show();
+        Dispatcher.Run();
 
         return Outcome;
     }

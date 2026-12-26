@@ -35,6 +35,20 @@ export function hasUnsafeApprovalText(kind, request) {
   return fields.some(field => typeof field !== 'string' || UNSAFE_TEXT.test(field));
 }
 
+function decisionForm(message, title, description, enumLabels) {
+  return {
+    mode: 'form',
+    message,
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        decision: { type: 'string', title, description, enum: enumLabels },
+      },
+      required: ['decision'],
+    },
+  };
+}
+
 export function buildElicitationRequest(kind, request) {
   if (hasUnsafeApprovalText(kind, request)) return null;
   if (kind === 'program-v2') {
@@ -58,22 +72,12 @@ export function buildElicitationRequest(kind, request) {
       '```',
       '请核对上方实际代码与说明是否一致后再确认。',
     ].join('\n');
-    return {
-      mode: 'form',
+    return decisionForm(
       message,
-      requestedSchema: {
-        type: 'object',
-        properties: {
-          decision: {
-            type: 'string',
-            title: '授权决定',
-            description: '确认是否允许执行本次受限桌面操作程序',
-            enum: [ELICIT_LABELS.allowProgram, ELICIT_LABELS.deny, ELICIT_LABELS.stop],
-          },
-        },
-        required: ['decision'],
-      },
-    };
+      '授权决定',
+      '确认是否允许执行本次受限桌面操作程序',
+      [ELICIT_LABELS.allowProgram, ELICIT_LABELS.deny, ELICIT_LABELS.stop],
+    );
   }
 
   if (kind === 'application-v2') {
@@ -89,22 +93,12 @@ export function buildElicitationRequest(kind, request) {
       request.prompt,
       scopeHint,
     ].join('\n\n');
-    return {
-      mode: 'form',
+    return decisionForm(
       message,
-      requestedSchema: {
-        type: 'object',
-        properties: {
-          decision: {
-            type: 'string',
-            title: '权限决定',
-            description: isNew ? '选择是否授予权限及授权期限' : '选择是否沿用当前时效授予权限',
-            enum: enumLabels,
-          },
-        },
-        required: ['decision'],
-      },
-    };
+      '权限决定',
+      isNew ? '选择是否授予权限及授权期限' : '选择是否沿用当前时效授予权限',
+      enumLabels,
+    );
   }
 
   return null;
@@ -148,11 +142,13 @@ export async function approve(kind, request, signal, emit = defaultEmit) {
 }
 
 function promptDecision(kind, request, signal, emit = defaultEmit) {
-  if (!executable || process.platform !== 'win32' || signal.aborted ||
-      hasUnsafeApprovalText(kind, request)) {
+  const unsafe = !signal.aborted && process.platform === 'win32' && executable
+    ? hasUnsafeApprovalText(kind, request)
+    : false;
+  if (!executable || process.platform !== 'win32' || signal.aborted || unsafe) {
     if (!executable && process.platform === 'win32') {
       emit('approval-unavailable', { channel: 'wpf', code: 'EXECUTABLE_MISSING' });
-    } else if (!signal.aborted && process.platform === 'win32' && hasUnsafeApprovalText(kind, request)) {
+    } else if (unsafe) {
       emit('approval-unavailable', { channel: 'wpf', code: 'UNSAFE_TEXT' });
     }
     return Promise.resolve('deny');

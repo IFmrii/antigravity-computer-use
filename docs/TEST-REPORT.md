@@ -22,7 +22,7 @@ tests/ApprovalTests.cs 和正式窗口共用 Approval.cs 与嵌入的 XAML。已
 
 检查了代码文本一致性、两秒锁定和 55 秒到期的边界值、默认拒绝、停止分支、未知原文保留以及双向文本控制符拒绝。真实 MCP 调用用 inspect(1) 触发等待并取消，见 approval-smoke.jsonl。测试没有代替用户点击允许，也没有等待完整 55 秒。
 
-重新生成预览时，在源码目录运行 scripts/Build-Approval.ps1 -Test，然后从独立临时目录运行构建出的 .cache/native-win-x64/approval-tests.exe。只构建确认程序可运行 scripts/Build-Approval.ps1。
+重新生成预览时，在源码目录运行 scripts/Build-Approval.ps1 -Test，然后从独立临时目录运行构建出的 .cache/approval-preview/approval-tests.exe。只构建确认程序可运行 scripts/Build-Approval.ps1。
 
 ## 早期版本与桌面能力基线
 

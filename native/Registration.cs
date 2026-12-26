@@ -24,7 +24,9 @@ internal static class Registration
         {
             var digest=BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-","");
             return digest=="2C1EBC0AB0A9C77C5AB0E959536292FA566EA96B6A48019F26B0172B0675964B" ||
-                   digest=="00C5D5127018CC51F2E71553C16AD4325B8B36B8B565175FD2C0C0B952FC1A58";
+                   digest=="00C5D5127018CC51F2E71553C16AD4325B8B36B8B565175FD2C0C0B952FC1A58" ||
+                   digest=="79F2BE4B8B1A55E32EC31A67DAD4F76857A919BFC5CCE15A59776841090746FF" ||
+                   digest=="AAEF00CD608B195F75DE564AAF8D1FEF84351CFE4D49D2A8C322FA3C52873D3E";
         }
     }
     static void Require(bool ok,string message) { if(!ok) throw new InvalidOperationException(message); }

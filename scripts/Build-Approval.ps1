@@ -1,13 +1,17 @@
 param([string]$OutputDirectory, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root '.cache\native-win-x64' }
+if (-not $OutputDirectory) {
+  if ($Test) { $OutputDirectory = Join-Path $root '.cache\approval-preview' }
+  else { $OutputDirectory = Join-Path $root '.cache\native-win-x64' }
+}
 $null = New-Item -ItemType Directory -Force -Path $OutputDirectory
 $cache = Join-Path $root '.cache\tmp'
 $null = New-Item -ItemType Directory -Force -Path $cache
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $flags = @('/nologo','/codepage:65001','/platform:x64','/optimize+',
   "/lib:$fx\WPF",'/r:PresentationFramework.dll','/r:PresentationCore.dll','/r:WindowsBase.dll',
+  '/r:UIAutomationClient.dll','/r:UIAutomationTypes.dll',
   '/r:System.Xaml.dll','/r:System.Web.Extensions.dll',"/resource:$root\native\Approval.xaml,Approval.xaml",
   "/win32manifest:$root\native\Approval.manifest")
 if ($Test) {

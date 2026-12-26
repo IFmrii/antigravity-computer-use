@@ -22,7 +22,7 @@ const release = process.platform === 'darwin' ? 'darwin' : 'win32';
 const sections = ['summary','discovery','accessibility','screenshot','input','policy','full'];
 const warning = 'Local policy overrides the upstream reference. No imports, external tools, loops, raw key or button holds, or sandbox escalation. Use the skill syntax.';
 const docs = {
-  summary: 'Sections: ' + sections.join(', ') + '. Use cua_run_code with description and code. Start with inspect(await cua.getCapabilities()). Find via cua.findApps(query) or cua.listApps(). Verify IDs before cua.getApp(id), which launches if needed. Retain var objects, use app.getWindows(), app.getWindow(windowId) and inspect(await w.getAccessibilityTree({maxElements:80})). Use screenshots only as needed. Check the result before retrying.',
+  summary: 'Sections: ' + sections.join(', ') + '. Use cua_run_code with description (<=200 chars) and code. Start with inspect(await cua.getCapabilities()) and cua.findApps(q)/listApps(); cua.getState() exists, w.getState() does not. Verify IDs before cua.getApp(id), retain var objects, use app.getWindows() and app.getWindow(id). Filter trees in code: var t=await w.getAccessibilityTree({maxElements:500,maxDepth:10}); inspect(t.split("\\n",300).filter(l=>l.includes("key")).slice(0,20).join("\\n").trim()). Allowed read-only helpers: slice, includes, startsWith, endsWith, toLowerCase, find, filter, map, split, join, trim, indexOf (no regex/loops/wait). Use screenshots only when needed; call cua_reset when the whole desktop task finishes to clear local screenshots and cache.',
   discovery: 'Inspect a few results from await cua.findApps(query) or await cua.listApps(). Use the exact id with await cua.getApp(id). It launches if needed. Verify app.getWindows() before selecting app.getWindow(windowId). Use app.launch() only for a requested new instance.',
   accessibility: 'Read inspect(await w.getAccessibilityTree({maxElements:80,maxDepth:8})). Use current IDs with w.listActions(id), w.getActionSchema(action), w.invoke(id) or w.setValue(id,text). Await each call and refresh the tree.',
   screenshot: 'inspect(await w.getScreenshot()) returns the selected window image. Use its pixels only for that window. Refresh after layout or scale changes. At most two screenshots per program.',
@@ -37,8 +37,15 @@ function phase(op, next) {
   op.tick = now;
   op.phase = next;
 }
+function settlePanelTiming(op) {
+  if (op && typeof op.panelStart === 'number') {
+    op.ms.panelMs += performance.now() - op.panelStart;
+    op.panelStart = undefined;
+  }
+}
 function timing(op) {
   if (!op || !op.phase) return;
+  settlePanelTiming(op);
   phase(op, null);
   log('program-timing', Object.fromEntries(Object.entries(op.ms).map(([k,v])=>[k,Math.round(v)])));
 }
@@ -54,25 +61,31 @@ const ALLOWED_DIAG_ACTIONS = new Set(['accept', 'decline', 'cancel', 'unknown'])
 const ALLOWED_DIAG_CAP_KEYS = new Set(['form', 'url']);
 const SAFE_DIAG_CODE = /^[A-Z0-9_]{1,32}$/u;
 const SAFE_DIAG_EXCEPTION = /^(?:[A-Z][A-Za-z0-9]{1,48}Exception|UnexpectedError)$/u;
+const ALLOWED_DIAG_ENUMS = [
+  ['approvalMode', ALLOWED_DIAG_MODES],
+  ['approvalChannel', ALLOWED_DIAG_CHANNELS],
+  ['channel', ALLOWED_DIAG_CHANNELS],
+  ['from', ALLOWED_DIAG_CHANNELS],
+  ['to', ALLOWED_DIAG_CHANNELS],
+  ['stage', ALLOWED_DIAG_STAGES],
+  ['action', ALLOWED_DIAG_ACTIONS],
+  ['decision', ALLOWED_DIAG_ACTIONS],
+];
+const MAX_CACHED_REFERENCE_BYTES = 131072;
 let diagnosticsDirReady = false;
 
 function sanitizeDiagnosticFields(event, fields) {
   const out = { time: new Date().toISOString(), event: typeof event === 'string' ? event.slice(0, 48) : 'unknown' };
   if (!fields || typeof fields !== 'object') return out;
-  for (const key of ['pid', 'approvalMs', 'policyMs', 'upstreamMs', 'durationMs']) {
+  for (const key of ['pid', 'approvalMs', 'panelMs', 'policyMs', 'upstreamMs', 'durationMs']) {
     if (Number.isSafeInteger(fields[key]) && fields[key] >= 0) out[key] = fields[key];
   }
-  for (const key of ['clientElicitation', 'error']) {
+  for (const key of ['clientElicitation', 'error', 'cleaned']) {
     if (typeof fields[key] === 'boolean') out[key] = fields[key];
   }
-  if (ALLOWED_DIAG_MODES.has(fields.approvalMode)) out.approvalMode = fields.approvalMode;
-  if (ALLOWED_DIAG_CHANNELS.has(fields.approvalChannel)) out.approvalChannel = fields.approvalChannel;
-  if (ALLOWED_DIAG_CHANNELS.has(fields.channel)) out.channel = fields.channel;
-  if (ALLOWED_DIAG_CHANNELS.has(fields.from)) out.from = fields.from;
-  if (ALLOWED_DIAG_CHANNELS.has(fields.to)) out.to = fields.to;
-  if (ALLOWED_DIAG_STAGES.has(fields.stage)) out.stage = fields.stage;
-  if (ALLOWED_DIAG_ACTIONS.has(fields.action)) out.action = fields.action;
-  if (ALLOWED_DIAG_ACTIONS.has(fields.decision)) out.decision = fields.decision;
+  for (const [key, allowed] of ALLOWED_DIAG_ENUMS) {
+    if (allowed.has(fields[key])) out[key] = fields[key];
+  }
   if (Array.isArray(fields.clientElicitationKeys)) {
     out.clientElicitationKeys = fields.clientElicitationKeys.filter(k => ALLOWED_DIAG_CAP_KEYS.has(k));
     out.clientElicitationKeyCount = fields.clientElicitationKeys.length;
@@ -151,12 +164,20 @@ function frames(stream, limit, accept, fail) {
         const piece = bytes.subarray(start, end);
         length += piece.length;
         if (length > limit) throw new Error('MCP frame exceeded its size limit');
-        pieces.push(piece);
         if (newline >= 0) {
-          const line = decoder.decode(Buffer.concat(pieces, length)).trim();
-          pieces = [];
+          let payload;
+          if (pieces.length === 0) {
+            payload = piece;
+          } else {
+            pieces.push(piece);
+            payload = Buffer.concat(pieces, length);
+            pieces = [];
+          }
           length = 0;
+          const line = decoder.decode(payload).trim();
           if (line) accept(JSON.parse(line));
+        } else {
+          pieces.push(piece);
         }
         start = end + 1;
       }
@@ -269,8 +290,7 @@ async function start(replay = false) {
   let rotating = false;
   let active;
   function cancelClientRequests(reason) {
-    for (const [elicitId, entry] of clientRequests) {
-      clientRequests.delete(elicitId);
+    for (const entry of [...clientRequests.values()]) {
       entry.cancel(reason);
     }
   }
@@ -374,6 +394,7 @@ async function start(replay = false) {
   shutdown = stop;
   let preview;
   let resetPending = false;
+  let pendingResetReply;
   let initializeId;
   let startupTimer;
   let reference;
@@ -409,47 +430,52 @@ async function start(replay = false) {
   }
 
   async function ensureStatusPanel(snap, signal, operation) {
-    cancelPanelHide();
-    if (period?.scope === 'timed' && snap.seconds <= 0) {
-      rotate('permission deadline');
-      return false;
-    }
-    if (useNativeElicitation()) return true;
-    if (panel) {
-      panel.update(snap);
-      const ok = await panel.ready.catch(() => false);
-      if (signal.aborted || operation !== active) return false;
-      if (!ok) {
+    if (operation) operation.panelStart = performance.now();
+    try {
+      cancelPanelHide();
+      if (period?.scope === 'timed' && snap.seconds <= 0) {
+        rotate('permission deadline');
+        return false;
+      }
+      if (useNativeElicitation()) return true;
+      if (panel) {
+        panel.update(snap);
+        const ok = await panel.ready.catch(() => false);
+        if (signal.aborted || operation !== active) return false;
+        if (!ok) {
+          rotate('permission panel unavailable');
+          return false;
+        }
+        return true;
+      }
+      let created;
+      try {
+        created = openStatus(snap, () => {
+          if (panel === created) rotate('permissions revoked');
+        });
+        panel = created;
+      } catch {
+        rotate('permission panel unavailable');
+        return false;
+      }
+      let ok;
+      try {
+        ok = await created.ready;
+      } catch {
+        ok = false;
+      }
+      if (signal.aborted || operation !== active) {
+        if (panel === created && !ok) hidePanelNow();
+        return false;
+      }
+      if (!ok || panel !== created) {
         rotate('permission panel unavailable');
         return false;
       }
       return true;
+    } finally {
+      settlePanelTiming(operation);
     }
-    let created;
-    try {
-      created = openStatus(snap, () => {
-        if (panel === created) rotate('permissions revoked');
-      });
-      panel = created;
-    } catch {
-      rotate('permission panel unavailable');
-      return false;
-    }
-    let ok;
-    try {
-      ok = await created.ready;
-    } catch {
-      ok = false;
-    }
-    if (signal.aborted || operation !== active) {
-      if (panel === created && !ok) hidePanelNow();
-      return false;
-    }
-    if (!ok || panel !== created) {
-      rotate('permission panel unavailable');
-      return false;
-    }
-    return true;
   }
 
   function stop(reason, failed = false) {
@@ -497,7 +523,7 @@ async function start(replay = false) {
   async function execute(frame, args) {
     const { id } = frame;
     const started = performance.now();
-    const op = { started, tick:started, phase:'policyMs', ms:{policyMs:0, approvalMs:0, upstreamMs:0} };
+    const op = { started, tick:started, phase:'policyMs', ms:{policyMs:0, approvalMs:0, panelMs:0, upstreamMs:0} };
     let program;
     try { program = validateProgram(args, variables); }
     catch (error) { timing(op); failure(id, error.message); return; }
@@ -546,7 +572,6 @@ async function start(replay = false) {
       && (Object.hasOwn(frame, 'result') || Object.hasOwn(frame, 'error'))) {
       const pendingClient = clientRequests.get(frame.id);
       if (pendingClient) {
-        clientRequests.delete(frame.id);
         pendingClient.settle(frame);
       }
       return;
@@ -699,7 +724,7 @@ async function start(replay = false) {
       clearTimeout(startupTimer);
       if (frame.result) {
         frame.result.instructions = instruction;
-        frame.result.serverInfo = { name: 'antigravity-computer-use', version: '1.3.0' };
+        frame.result.serverInfo = { name: 'antigravity-computer-use', version: '1.4.0' };
       }
       if (replay) {
         if (!frame.result) { stop('worker reinitialization failed', true); return; }
@@ -732,7 +757,9 @@ async function start(replay = false) {
       const first = frame.result.content?.[0];
       if (first?.type === 'text') first.text = safety + '\n' + first.text;
       else frame.result.content = [{type:'text',text:safety}, ...(frame.result.content ?? [])];
-      reference = frame.result;
+      if (Buffer.byteLength(JSON.stringify(frame.result), 'utf8') <= MAX_CACHED_REFERENCE_BYTES) {
+        reference = frame.result;
+      }
     }
     if (kind === 'internal-reset') {
       resetPending = false;
@@ -743,9 +770,15 @@ async function start(replay = false) {
       schedulePanelHide();
       return;
     }
-    if (kind === 'cua_reset') resetPending = false;
+    if (kind === 'cua_reset') {
+      resetPending = false;
+      pendingResetReply = frame;
+      rotate('user reset');
+      return;
+    }
     if (kind === 'cua_run_code') {
-      if (frame.result) frame.result = boundedResult(frame.result);
+      const compactA11y = Boolean(active?.id === frame.id && active?.program?.observed?.includes('getAccessibilityTree'));
+      if (frame.result) frame.result = boundedResult(frame.result, { compactA11y });
       if (active?.id === frame.id) {
         if (!frame.result?.isError && !frame.error) {
           for (const local of active.program.declared) variables.add(local);
@@ -759,8 +792,8 @@ async function start(replay = false) {
       }
     }
     downstream(frame);
-    if (kind === 'cua_reset' || (kind === 'cua_run_code' && period?.scope === 'once')) {
-      rotate(kind === 'cua_reset' ? 'user reset' : 'one-time call finished');
+    if (kind === 'cua_run_code' && period?.scope === 'once') {
+      rotate('one-time call finished');
     } else if (kind === 'cua_run_code' && panel) {
       schedulePanelHide();
     }
@@ -785,7 +818,22 @@ async function start(replay = false) {
     if (!lifetime.signal.aborted) stop('upstream closed', code !== 0);
     clearInterval(watch);
     clearTimeout(exitTimer);
-    await cleanupRun(localRun);
+    const cleaned = await cleanupRun(localRun);
+    if (cleaned) log('local-state-cleaned', { cleaned: true });
+    if (pendingResetReply) {
+      const resetFrame = pendingResetReply;
+      pendingResetReply = undefined;
+      const note = cleaned
+        ? 'Local runtime screenshots and cache directory deleted. (CLEANUP_STATUS=ok)'
+        : 'Warning: local runtime screenshot/cache cleanup failed; check diagnostics. (CLEANUP_STATUS=failed)';
+      if (resetFrame.result && Array.isArray(resetFrame.result.content)) {
+        resetFrame.result = {
+          ...resetFrame.result,
+          content: [...resetFrame.result.content, { type: 'text', text: note }],
+        };
+      }
+      downstream(resetFrame);
+    }
     process.exitCode = errorExit || code !== 0 ? 1 : 0;
     if (rotating && !disconnected && !errorExit && code === 0) {
       await start(true).catch(startupError);

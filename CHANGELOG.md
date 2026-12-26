@@ -2,6 +2,30 @@
 
 All notable changes to **Antigravity Computer Use** are documented in this file.
 
+## [1.4.0] - 2026-12-26
+
+### Added
+- **原生 WPF 授权窗口智能贴靠与极简角标模式**：
+  - 接入 Windows UI Automation（`UIAutomationClient` / `UIAutomationTypes`）自动探测 Antigravity 宿主窗口与真实聊天输入框（`Message input` / `surface-composer`），支持首次弹出快速锚定、宽度自适应（`370..860` DIP）、多行输入框高度跟踪、Win32 Owner 自然层级绑定及跨屏 DPI（`WM_DPICHANGED`）实时适配。
+  - 当 Antigravity 宿主窗口最小化、隐藏或被 DWM Cloak 时，自动解绑 Owner 并无缝切换为 320 DIP 右下角无焦点置顶极简授权卡片（`CompactRequest`），强制披露程序核心能力标签（如 `[截屏/键鼠操作]`、`[读界面/查窗口]`）或授权期限后缀，防止不可信摘要隐藏高危动作；宿主恢复后自动切回完整贴靠模式并完整保留勾选与期限状态。
+  - 极简模式下遇到未识别权限请求时，主按钮改为「查看原文」，点击仅展开完整原文卡片并重新触发新的 2 秒防误触锁定（`OriginalReviewLocked`），防止误双击直接授权。
+  - 新增状态悬浮卡零碰撞避让引擎（`ComputePlacement` / `PlaceAvoidingStatus`），在多显示器、高 DPI（150% / 200%）及窄屏幕下自动避让或单调收缩安全带，绝不遮挡「撤销权限」按钮；无安全放置空间时立即安全拒绝关闭。
+  - 扩充 `tests/ApprovalTests.cs` 极简模式、二次锁定、高 DPI 多行输入、负坐标副屏与状态卡避让测试套件（新增 `compact-program`、`compact-locked`、`compact-light` 离屏渲染场景）。
+- **低 Token 辅助功能树过滤与只读文档压缩**：
+  - `src/program-policy.mjs` 新增受限只读字符串/数组过滤白名单：`split(sep, limit)`（仅顶层、1–4 字符字面量 + `1..2000` 显式整数上限、最多 4 次）、`join(sep)`（仅顶层、0–4 字符字面量、最多 4 次）、`trim()`（无参）、`indexOf(needle[, pos])`（1–64 字符字面量 + 可选非负整数偏移），仍严格禁止正则、循环与回调嵌套。
+  - `src/result.mjs` 新增 `compactAccessibilityText`，在调用 `getAccessibilityTree` 时自动将格式合规且超过 240 码点的只读 `Document`（`valueWritable=false`）正文安全截断至 160 码点（按 Unicode 码点切分，不破坏代理对，不影响 `Edit`/`Text` 控件），大幅降低长网页/文档场景的 Token 消耗。
+  - 同步升级 `skills/antigravity-computer-use/SKILL.md` 与 `cua_get_api_reference` 默认 `summary`，补充树过滤示例、同阶段只读合并、低分辨率初看截图与异步 UI 复查规范。
+- **任务结束本地清理闭环**：
+  - `cua_reset` 延迟至上游会话关闭且 `cleanupRun` 完成删除本地运行时截图、图片缓存与临时工作目录后再返回，并附加 `CLEANUP_STATUS=ok` / `CLEANUP_STATUS=failed` 确认提示与 `local-state-cleaned` 诊断事件。
+  - Skill 补充任务完成后的收尾清理规范，并严禁任务中途重置或通过 Shell 手动删除 `.state` / `.cache`。
+
+### Changed
+- **预览管道、服务端诊断与构建加固**：
+  - `src/preview.mjs` 引入异步队列与 `drain` 背压控制（8 MiB 待处理图像上限）；`native/Preview.cs` 改为延迟创建预览控件并在切换/退出时及时释放图像与菜单句柄。
+  - `src/server.mjs` 优化 MCP 帧缓冲切片减少不必要拷贝、限制缓存 API 参考体积上限（128 KiB）、新增 `panelMs` 状态卡耗时统计并在取消路径防重复累计；精简 `src/approval.mjs` 表单构建逻辑。
+  - `scripts/Build.ps1` 增加防重解析点校验（`Assert-NoReparsePoint`）、`/optimize+` 编译优化、产物双向同步与逐文件 SHA-256 核验及默认自动清理 staging 目录（新增 `-KeepStaging`）；`scripts/Build-Approval.ps1` 将 `-Test` 输出隔离至 `.cache/approval-preview` 并同步更新 `docs/TEST-REPORT.md`。
+  - `native/Registration.cs` 将 v1.2.0 / v1.3.0 原版 `SKILL.md` 哈希加入平滑原地升级白名单，支持从旧版本备份并无痛升级至 1.4.0。
+
 ## [1.3.0] - 2026-12-23
 
 ### Added
